@@ -1,0 +1,379 @@
+{
+  "rtcx_signing": {
+    "raw_body_b64": "eyJpZCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwicGFyYW1zIjp7ImlvdElkIjoic3ludGhldGljX2lvdF8wMDEifSwidmVyc2lvbiI6IjEuMCIsInJlcXVlc3QiOnsiYXBpVmVyIjoiMS4wIiwiY2xpZW50VW5pcXVlS2V5IjoiQU5EUkNfMGE0ODA3OWNhYjdhIiwiaW90VG9rZW4iOiJzeW50aGV0aWNfdG9rX2FiYyIsImxhbmd1YWdlIjoiZW5fVVMifX0=",
+    "content_md5": "lPs5iqknQ7CMKRzcQJGJuw==",
+    "app_key": "synthetic_app_key_999",
+    "app_secret": "synthetic_app_secret_xyz",
+    "nonce": "11111111-2222-4333-8444-555555555555",
+    "timestamp": "1760000000123",
+    "path": "/client/thing/status/get",
+    "accept": "application/json; charset=utf-8",
+    "content_type": "application/json; charset=utf-8",
+    "expected_signature": "XV5QoANthHKr4s1tD6Fkie8rWFJ0QIR4QljciwTxVK8="
+  },
+  "client_keys": {
+    "": "ANDRC_fe9b5172297c",
+    "synthetic_user_42": "ANDRC_0a48079cab7a",
+    "user-alpha-001": "ANDRC_91c4ed385db1"
+  },
+  "account_tags": [
+    {
+      "region": "america",
+      "user_id": "synthetic_user_42",
+      "tag": "b16639e5a7a779580d80cc6d"
+    },
+    {
+      "region": "europe",
+      "user_id": "user-alpha-001",
+      "tag": "29b88520d9e979e7d0dcaff9"
+    },
+    {
+      "region": "asia",
+      "user_id": "99887766",
+      "tag": "b2658f51310b001334943d6e"
+    }
+  ],
+  "gateway_exported_schema": {
+    "token": "synthetic_iot_token_v1",
+    "expires": 1760099999.0,
+    "expiry_source": "gateway",
+    "refresh_token": "synthetic_refresh_token_v1",
+    "refresh_disabled": false,
+    "client_key": "ANDRC_0a48079cab7a",
+    "lineage": "abcd1234",
+    "generation": 3,
+    "issued": 1760000000.0,
+    "app": {
+      "appKey": "synthetic_app_key_999",
+      "appSecret": "synthetic_app_secret_xyz",
+      "appGatewayDomain": "iot-test.ugreeniot.com",
+      "authFlag": "3C"
+    }
+  },
+  "session_order": [
+    {
+      "current": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 2,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 500.0
+      },
+      "offered": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 2,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 500.0
+      },
+      "expected": "same"
+    },
+    {
+      "current": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 2,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 500.0
+      },
+      "offered": {
+        "token": "t2",
+        "refresh_token": "r2",
+        "generation": 3,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 600.0
+      },
+      "expected": "newer"
+    },
+    {
+      "current": {
+        "token": "t2",
+        "refresh_token": "r2",
+        "generation": 3,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 600.0
+      },
+      "offered": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 2,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 500.0
+      },
+      "expected": "stale"
+    },
+    {
+      "current": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 5,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 500.0
+      },
+      "offered": {
+        "token": "t9",
+        "refresh_token": "r9",
+        "generation": 1,
+        "lineage": "bbbbbbbb",
+        "issued": 200.0,
+        "expires": 900.0
+      },
+      "expected": "newer"
+    },
+    {
+      "current": {
+        "token": "t9",
+        "refresh_token": "r9",
+        "generation": 1,
+        "lineage": "bbbbbbbb",
+        "issued": 200.0,
+        "expires": 900.0
+      },
+      "offered": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 5,
+        "lineage": "aaaaaaaa",
+        "issued": 100.0,
+        "expires": 500.0
+      },
+      "expected": "stale"
+    },
+    {
+      "current": {
+        "token": "t1",
+        "refresh_token": "r1",
+        "generation": 0,
+        "lineage": "",
+        "issued": 0.0,
+        "expires": 500.0
+      },
+      "offered": {
+        "token": "t2",
+        "refresh_token": "r2",
+        "generation": 0,
+        "lineage": "",
+        "issued": 0.0,
+        "expires": 800.0
+      },
+      "expected": "newer"
+    }
+  ],
+  "match_charger": [
+    {
+      "name": "exact",
+      "ble_address": "AA:BB:CC:DD:EE:10",
+      "devices": [
+        {
+          "productSerialNo": "030002",
+          "deviceUniqueCode": "SN001",
+          "deviceName": "Desk X783",
+          "extra": {
+            "iotId": "iot-1",
+            "btMac": "AA:BB:CC:DD:EE:10"
+          }
+        }
+      ],
+      "ok": true,
+      "match_kind": "exact",
+      "iot_id": "iot-1",
+      "device_code": "SN001"
+    },
+    {
+      "name": "near",
+      "ble_address": "AA:BB:CC:DD:EE:12",
+      "devices": [
+        {
+          "productSerialNo": "030002",
+          "deviceUniqueCode": "SN002",
+          "deviceName": "Near X783",
+          "extra": {
+            "iotId": "iot-2",
+            "wifiMac": "AABBCCDDEE10"
+          }
+        }
+      ],
+      "ok": true,
+      "match_kind": "near",
+      "iot_id": "iot-2",
+      "device_code": "SN002"
+    },
+    {
+      "name": "only",
+      "ble_address": "AA:BB:CC:DD:EE:99",
+      "devices": [
+        {
+          "productSerialNo": "030002",
+          "deviceUniqueCode": "SN003",
+          "deviceName": "Single X783",
+          "extra": {
+            "iotId": "iot-3"
+          }
+        }
+      ],
+      "ok": true,
+      "match_kind": "only",
+      "iot_id": "iot-3",
+      "device_code": "SN003"
+    },
+    {
+      "name": "ambiguous_exact",
+      "ble_address": "AA:BB:CC:DD:EE:10",
+      "devices": [
+        {
+          "productSerialNo": "030002",
+          "deviceUniqueCode": "SN1",
+          "extra": {
+            "iotId": "i1",
+            "mac": "AABBCCDDEE10"
+          }
+        },
+        {
+          "productSerialNo": "030002",
+          "deviceUniqueCode": "SN2",
+          "extra": {
+            "iotId": "i2",
+            "mac": "AABBCCDDEE10"
+          }
+        }
+      ],
+      "ok": false
+    },
+    {
+      "name": "mismatch_with_mac",
+      "ble_address": "AA:BB:CC:DD:EE:FF",
+      "devices": [
+        {
+          "productSerialNo": "030002",
+          "deviceUniqueCode": "SN4",
+          "extra": {
+            "iotId": "i4",
+            "mac": "AABBCCDDEE10"
+          }
+        }
+      ],
+      "ok": false
+    }
+  ],
+  "a17_safe_urls": [
+    {
+      "url": "https://cdn.ugreeniot.com/wallpapers/wp1.jpg",
+      "safe": true
+    },
+    {
+      "url": "https://api1.ugreeniot.com:443/app/v1/charger/file/open/getWallPapers",
+      "safe": true
+    },
+    {
+      "url": "http://cdn.ugreeniot.com/wallpapers/wp1.jpg",
+      "safe": false
+    },
+    {
+      "url": "https://ugreeniot.com/wp1.jpg",
+      "safe": false
+    },
+    {
+      "url": "https://cdn.ugreeniot.com:8443/wp1.jpg",
+      "safe": false
+    },
+    {
+      "url": "https://user:pass@cdn.ugreeniot.com/wp1.jpg",
+      "safe": false
+    },
+    {
+      "url": "https://evil.example.com/cdn.ugreeniot.com/wp1.jpg",
+      "safe": false
+    },
+    {
+      "url": "https://127.0.0.1/wp1.jpg",
+      "safe": false
+    }
+  ],
+  "stats_path_of": [
+    {
+      "url": "https://iot.ugreeniot.com/client/thing/status/get?foo=bar",
+      "path": "/client/thing/status/get"
+    },
+    {
+      "url": "https://api3.ugreeniot.com/oauth/authorize?client_id=abc",
+      "path": "/oauth/authorize"
+    },
+    {
+      "url": "https://presigned.example.com/bucket/secret-object?X-Amz-Signature=123",
+      "path": "other"
+    }
+  ],
+  "wallpaper_adjust": [
+    {
+      "img_w": 1000,
+      "img_h": 500,
+      "input": {
+        "zoom": 1.0,
+        "angle": 0.0,
+        "cx": 9999.0,
+        "cy": -9999.0
+      },
+      "expected": {
+        "zoom": 1.0,
+        "angle": 0.0,
+        "cx": 5.684341886080802e-14,
+        "cy": -98.21428571428572
+      }
+    },
+    {
+      "img_w": 1000,
+      "img_h": 500,
+      "input": {
+        "zoom": 2.5,
+        "angle": 45.0,
+        "cx": 200.0,
+        "cy": -100.0
+      },
+      "expected": {
+        "zoom": 2.5,
+        "angle": 45.0,
+        "cx": 200.0,
+        "cy": -100.0
+      }
+    },
+    {
+      "img_w": 800,
+      "img_h": 800,
+      "input": {
+        "zoom": 0.2,
+        "angle": 270.0,
+        "cx": 50.0,
+        "cy": 50.0
+      },
+      "expected": {
+        "zoom": 1.0,
+        "angle": -90.0,
+        "cx": 50.0,
+        "cy": 0.0
+      }
+    },
+    {
+      "img_w": 800,
+      "img_h": 800,
+      "input": {
+        "zoom": 12.0,
+        "angle": -200.0,
+        "cx": -500.0,
+        "cy": 500.0
+      },
+      "expected": {
+        "zoom": 8.0,
+        "angle": 160.0,
+        "cx": -350.0,
+        "cy": 369.94384986038216
+      }
+    }
+  ]
+}

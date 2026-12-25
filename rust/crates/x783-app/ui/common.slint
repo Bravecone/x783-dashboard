@@ -1,0 +1,1185 @@
+import { ScrollView } from "std-widgets.slint";
+// Shared Slint data models and micro-components for Concept D (`x783-app`).
+
+export struct ThemePaletteData {
+    window-bg: color,
+    surface: color,
+    glass: color,
+    rule: color,
+    track: color,
+    ink: color,
+    quiet: color,
+    accent: color,
+    live: color,
+    tint: color,
+}
+
+export struct PortTileData {
+    index: int,
+    code: string,
+    label: string,
+    watts-text: string,
+    watts-num: string,
+    va-text: string,
+    proto: string,
+    load-ratio: float,
+    active: bool,
+    known: bool, // false = no reading, which is not the same as 0 W
+    accent: color,
+    tongue-glow: color,
+    sparkline: image,
+}
+
+/// A transport named inside the strip below the Overview graph. Fractions of the time axis.
+export struct TransportLabelData {
+    x: float,
+    width: float,
+    text: string,
+}
+
+/// A completed change of transport, marked above the Overview graph.
+export struct TransportMarkData {
+    x: float, // fraction of the time axis
+    text: string, // empty where it has no room
+    left: bool,
+    fill: color, // colour of the new transport in the strip
+}
+
+export struct ThemeOptionData {
+    id: int,
+    name: string,
+    swatch: image,
+    accent: color,
+}
+
+export struct ColourSlotData {
+    slot: int, // 0 = Accent, 1..=8 = C1..DC
+    label: string,
+    hex: string,
+    swatch: color,
+    /// As drawn in the current theme.
+    shown: color,
+    /// Differs from the default.
+    changed: bool,
+}
+
+export struct IconOptionData {
+    id: int,
+    name: string,
+    subtitle: string,
+    preview: image,
+}
+
+export struct AccountDeviceData {
+    name: string,
+    serial: string,
+    address: string,
+    online-text: string,
+    is-online: bool,
+    is-configured: bool,
+}
+
+export struct SetupBleDeviceData {
+    name: string,
+    address: string,
+    rssi-text: string,
+    detail-text: string,
+    selected: bool,
+}
+
+export struct SetupWifiNetworkData {
+    ssid: string,
+    signal-text: string,
+    security-text: string,
+    selected: bool,
+}
+
+export component MiniSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> dark: true;
+    in property <color> accent: #5ce6b1;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 36px;
+    height: 19px;
+    border-radius: 9.5px;
+    background: !enabled
+        ? (dark ? #1c222e : #e2e8f0)
+        : checked
+        ? accent
+        : (dark ? #2d3648 : #cbd5e1);
+
+    Rectangle {
+        width: 13px;
+        height: 13px;
+        y: 3px;
+        x: checked ? 20px : 3px;
+        border-radius: 6.5px;
+        background: #ffffff;
+        animate x { duration: 110ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        mouse-cursor: enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.toggled(!root.checked);
+            }
+        }
+    }
+}
+
+export component TelemetryPill inherits Rectangle {
+    in property <bool> dark: true;
+    // 0 = Live, 1 = Stale, 2 = Paused (Stay Dark), 3 = Offline/Error, 4 = Connecting, 5 = Disconnected
+    in property <int> health: 0;
+    in property <string> text: "UGREEN Cloud";
+    in property <color> live-accent: #5ce6b1;
+    in property <bool> clickable: true;
+    callback clicked();
+
+    height: 24px;
+    border-radius: 12px;
+    background: health == 3
+        ? (dark ? #2d141b : #ffe4e6)
+        : health == 2
+        ? (dark ? #1b1e38 : #e0e7ff)
+        : health == 1
+        ? (dark ? #2c2110 : #fef3c7)
+        : health == 5
+        ? (dark ? #181f2c : #f1f5f9)
+        : (dark ? #132227 : #e5f5f0);
+    border-width: 1px;
+    border-color: health == 3
+        ? (dark ? #7f1d2d : #fda4af)
+        : health == 2
+        ? (dark ? #4338ca : #a5b4fc)
+        : health == 1
+        ? (dark ? #92540d : #fcd34d)
+        : health == 5
+        ? (dark ? #2c3648 : #cbd5e1)
+        : (dark ? #28564d : #8ed8c1);
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: center;
+
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            y: 8.5px;
+            border-radius: 3.5px;
+            background: health == 3
+                ? #f43f5e
+                : health == 2
+                ? #818cf8
+                : health == 1
+                ? #f59e0b
+                : health == 5
+                ? (dark ? #64748b : #94a3b8)
+                : health == 4
+                ? #38bdf8
+                : root.live-accent;
+        }
+
+        Text {
+            text: root.text;
+            font-size: 10.5px;
+            font-weight: 600;
+            color: health == 3
+                ? (dark ? #fda4af : #be123c)
+                : health == 2
+                ? (dark ? #c7d2fe : #3730a3)
+                : health == 1
+                ? (dark ? #fcd34d : #b45309)
+                : health == 5
+                ? (dark ? #cbd5e1 : #475569)
+                : (dark ? #dcebe6 : #0b5d47);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Makes a control reachable with Tab and usable with Enter or Space, or the arrow keys when it
+/// `steps` through choices. It lies over the control and lets every mouse event through.
+export component KeyTarget inherits FocusScope {
+    in property <color> ring;
+    in property <length> ring-radius: 7px;
+    in property <bool> steps: false;
+    callback activated();
+    callback step(int);
+    focus-on-click: false;
+    key-pressed(e) => {
+        if (e.text == Key.Return || e.text == Key.Space) { root.activated(); return accept; }
+        if (root.steps && e.text == Key.LeftArrow) { root.step(-1); return accept; }
+        if (root.steps && e.text == Key.RightArrow) { root.step(1); return accept; }
+        reject
+    }
+    if root.has-focus : Rectangle {
+        border-width: 1.5px;
+        border-color: root.ring;
+        border-radius: root.ring-radius;
+    }
+}
+
+/// The connection as plain text with a dot: information, not a button.
+export component ConnectionStatus inherits HorizontalLayout {
+    in property <bool> dark: true;
+    in property <int> health: 0; // as in TelemetryPill
+    in property <string> text;
+    in property <color> live-accent;
+    property <color> tone: health == 3
+        ? (dark ? #fda4af : #be123c)
+        : health == 2
+        ? (dark ? #c7d2fe : #3730a3)
+        : health == 1
+        ? (dark ? #fcd34d : #b45309)
+        : health == 5
+        ? (dark ? #cbd5e1 : #475569)
+        : health == 4
+        ? (dark ? #7dd3fc : #0369a1)
+        : live-accent;
+    spacing: 6px;
+    alignment: end;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    VerticalLayout {
+        alignment: center;
+        // Filled while connected, a ring otherwise: the state does not depend on colour alone.
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: health <= 1 ? tone : transparent;
+            border-width: 1.6px;
+            border-color: tone;
+        }
+    }
+    Text {
+        text: root.text;
+        font-size: 11px;
+        font-weight: 600;
+        color: tone;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+/// Recessed metallic connector illustration faithful to `Live-Power-Delivery-Mockups.html`
+/// and `Pixel-Current.html` (USB-C pill, USB-A rect with top-offset tongue, DC circular barrel).
+export component MetallicSocket inherits Rectangle {
+    in property <int> port-index: 0;
+    in property <bool> lit: false;
+    in property <bool> dark: true;
+    in property <bool> compact: false;
+    in property <color> accent: #5ce6b1;
+    in property <color> tongue-glow: #d8faec;
+
+    width: compact ? 30px : 38px;
+    height: compact ? 18px : 22px;
+    background: transparent;
+
+    property <color> well-top: dark ? #080a0c : #15191d;
+    property <color> well-bot: dark ? #191b1e : #252b30;
+    property <color> rim-col: lit ? accent : (dark ? #686e73 : #7c848a);
+    property <color> tongue-col: lit ? tongue-glow : (dark ? #545a60 : #646c72);
+
+    // USB-C1..C6 rounded pill connector
+    if port-index <= 5 : Rectangle {
+        width: compact ? 28px : 35px;
+        height: compact ? 12px : 15px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: compact ? 6px : 7.5px;
+        background: @linear-gradient(180deg, well-top 0%, well-bot 100%);
+        border-width: 1.5px;
+        border-color: rim-col;
+        drop-shadow-blur: lit ? 8px : 0px;
+        drop-shadow-color: lit ? accent.transparentize(0.76) : transparent;
+
+        // Inner USB-C tongue
+        Rectangle {
+            width: compact ? 16px : 21px;
+            height: 3px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 1px;
+            background: tongue-col;
+            drop-shadow-blur: lit ? 4px : 0px;
+            drop-shadow-color: lit ? accent.transparentize(0.45) : transparent;
+        }
+    }
+
+    // USB-A rectangular connector with top-shifted tongue
+    if port-index == 6 : Rectangle {
+        width: compact ? 28px : 35px;
+        height: compact ? 14px : 18px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 3px;
+        background: @linear-gradient(180deg, well-top 0%, well-bot 100%);
+        border-width: 1.5px;
+        border-color: rim-col;
+        drop-shadow-blur: lit ? 8px : 0px;
+        drop-shadow-color: lit ? accent.transparentize(0.76) : transparent;
+
+        Rectangle {
+            width: compact ? 20px : 25px;
+            height: compact ? 4px : 5px;
+            x: (parent.width - self.width) / 2;
+            y: compact ? 2.5px : 3px;
+            border-radius: 1px;
+            background: tongue-col;
+            drop-shadow-blur: lit ? 4px : 0px;
+            drop-shadow-color: lit ? accent.transparentize(0.45) : transparent;
+        }
+    }
+
+    // DC circular barrel jack with center pin
+    if port-index == 7 : Rectangle {
+        width: compact ? 15px : 19px;
+        height: compact ? 15px : 19px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: compact ? 7.5px : 9.5px;
+        background: @linear-gradient(180deg, well-top 0%, well-bot 100%);
+        border-width: 1.5px;
+        border-color: rim-col;
+        drop-shadow-blur: lit ? 8px : 0px;
+        drop-shadow-color: lit ? accent.transparentize(0.76) : transparent;
+
+        Rectangle {
+            width: compact ? 4.5px : 5px;
+            height: compact ? 4.5px : 5px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 2.5px;
+            background: tongue-col;
+            drop-shadow-blur: lit ? 4px : 0px;
+            drop-shadow-color: lit ? accent.transparentize(0.45) : transparent;
+        }
+    }
+}
+
+/// Interactive hardware port tile supporting all three mockup port-bank styles:
+///   - `mode == 0`: Vertical tile with recessed metallic connector (Precision, Pixel Current, Radial)
+///   - `mode == 1`: Vertical tile with mini sparkline trace (Oscilloscope)
+///   - `mode == 2`: Horizontal 2-row architectural card with sparkline (Minimal)
+export component NexodePortTile inherits Rectangle {
+    in property <bool> overview: false;
+    in property <PortTileData> port;
+    in property <ThemePaletteData> pal;
+    in property <bool> dark: true;
+    in property <bool> selected: false;
+    in property <int> health: 0;
+    in property <int> mode: 0; // 0=metallic, 1=sparkline-col, 2=minimal-card
+    in property <bool> compact: false;
+    in property <bool> keyboard: false;
+    callback clicked();
+
+    private property <string> reading: health >= 2 || !port.known ? "No current reading" :
+        !port.active ? "Idle" : (port.proto == "None" || port.proto == "" ? "" : port.proto + " · ") + port.va-text;
+    accessible-role: AccessibleRole.button;
+    accessible-label: port.label + " · " + (health < 2 && port.active ? port.watts-text + " · " : "") + reading;
+    accessible-action-default => { root.clicked(); }
+    property <bool> is-lit: port.active && (health == 0 || health == 1);
+    property <color> eff-accent: health == 1
+        ? (dark ? #f59e0b : #b45309)
+        : port.accent;
+    property <color> eff-tongue: health == 1
+        ? #fde68a
+        : port.tongue-glow;
+
+    height: mode == 2 ? 48px : (compact ? 62px : 78px);
+    border-radius: 9px;
+    background: selected
+        ? pal.tint
+        : ta.has-hover
+        ? (dark ? #ffffff0e : #0000000b)
+        : transparent;
+    border-width: selected ? 1.2px : 0px;
+    border-color: selected ? eff-accent : transparent;
+
+    // Mode 0 & Mode 1: Vertical port column
+    if mode != 2 : VerticalLayout {
+        padding-left: compact ? 3px : 4px;
+        padding-right: compact ? 3px : 4px;
+        padding-top: compact ? 4px : 7px;
+        padding-bottom: compact ? 5px : 11px;
+        spacing: compact ? 3px : 6px;
+        alignment: center;
+
+        Text {
+            text: port.code;
+            font-size: compact ? 10px : 11.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            color: is-lit
+                ? (selected ? eff-accent : (dark ? eff-tongue : eff-accent))
+                : pal.quiet;
+        }
+
+        if mode == 0 : HorizontalLayout {
+            alignment: center;
+            MetallicSocket {
+                port-index: port.index;
+                lit: root.is-lit;
+                dark: root.dark;
+                compact: root.compact;
+                accent: root.eff-accent;
+                tongue-glow: root.eff-tongue;
+            }
+        }
+
+        if mode == 1 : Image {
+            height: compact ? 16px : 20px;
+            source: port.sparkline;
+            opacity: root.health < 2 ? 1 : 0.4; // earlier readings only
+            image-fit: fill;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: health >= 2 || !port.known ? "—" : (port.active ? port.watts-num : "0");
+                font-size: compact ? 11px : 13px;
+                font-weight: port.active && health < 2 ? 600 : 400;
+                color: health == 1 && port.active
+                    ? (dark ? #fcd34d : #b45309)
+                    : is-lit
+                    ? pal.ink
+                    : pal.quiet;
+                vertical-alignment: bottom;
+            }
+
+            if port.known && health < 2 && (!compact || root.width >= 46px) : Text {
+                text: "W";
+                font-size: compact ? 9px : 10px;
+                font-weight: 400;
+                color: pal.quiet;
+                vertical-alignment: bottom;
+            }
+        }
+    }
+
+    // Subtle bottom accent presence bar when a port is actively delivering power (non-compact only)
+    if !overview && mode != 2 && !compact && is-lit : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 4px;
+        width: 24px;
+        height: 2px;
+        border-radius: 1px;
+        background: eff-accent.transparentize(selected ? 0.0 : 0.35);
+    }
+
+    // Mode 2: Minimal 4x2 architectural card (id left, watts right, sparkline bottom)
+    if mode == 2 : VerticalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 2px;
+
+        HorizontalLayout {
+            alignment: space-between;
+
+            Text {
+                text: port.code;
+                font-size: 11px;
+                font-weight: 600;
+                color: is-lit ? eff-accent : pal.quiet;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 2px;
+                Text {
+                    text: health >= 2 || !port.known ? "—" : (port.active ? port.watts-num : "0");
+                    font-size: 12.5px;
+                    font-weight: port.active && health < 2 ? 600 : 400;
+                    color: is-lit ? pal.ink : pal.quiet;
+                    vertical-alignment: bottom;
+                }
+                if port.known && health < 2 : Text {
+                    text: "W";
+                    font-size: 9.5px;
+                    color: pal.quiet;
+                    vertical-alignment: bottom;
+                }
+            }
+        }
+
+        Image {
+            height: 17px;
+            source: port.sparkline;
+            image-fit: fill;
+        }
+    }
+
+    if root.overview && ta.has-hover : Rectangle {
+        y: -33px;
+        height: 29px;
+        width: max(96px, tip-t.preferred-width + 20px);
+        x: port.index == 0 ? 0px : port.index == 7 ? parent.width - self.width : (parent.width - self.width) / 2;
+        background: pal.glass;
+        border-radius: 7px;
+        border-color: pal.rule;
+        border-width: 1px;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: dark ? #00000055 : #0f172a1c;
+        tip-t := Text {
+            text: root.selected ? "Show all ports" : root.reading;
+            color: pal.ink;
+            font-size: 11.5px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if keyboard : KeyTarget { ring: pal.accent; ring-radius: 9px; activated => { root.clicked(); } }
+}
+
+component ConfirmButton inherits Rectangle {
+    in property <bool> primary: false;
+    in property <bool> dark: true;
+    in property <string> text;
+    in property <bool> compact: false;
+    in property <bool> keyboard: false;
+    in property <bool> takes-focus: false;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: compact ? 26px : 30px;
+    border-radius: 7px;
+    background: primary
+        ? (ta.has-hover ? #0ea870 : #10d98e)
+        : ta.has-hover ? (dark ? #293244 : #e2e8f0) : (dark ? #1e2534 : #f1f5f9);
+    border-width: primary ? 0px : 1px;
+    border-color: dark ? #334155 : #cbd5e1;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.text;
+        font-size: 11.5px;
+        font-weight: primary ? 700 : 600;
+        color: primary ? #062118 : dark ? #cbd5e1 : #334155;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if keyboard : KeyTarget {
+        ring: dark ? #f4f6f9 : #0f172a;
+        init => { if (root.takes-focus) { self.focus(); } }
+        activated => { root.clicked(); }
+    }
+}
+
+export component ChargingModeCard inherits Rectangle {
+    in property <bool> dark: true;
+    in property <ThemePaletteData> pal;
+    in property <int> health: 0;
+    in property <bool> has-state: true;
+    in property <int> active-mode: 0;
+    in property <int> confirm-mode: -1;
+    in property <string> confirm-mode-name: "";
+    in property <string> mode-status-text: "Not read yet";
+    in property <bool> mode-busy: false;
+    in property <bool> mode-write-allowed: false;
+    in property <bool> compact: false;
+    in property <bool> keyboard: false;
+    callback request-mode(int);
+    callback confirm-mode-apply();
+    callback cancel-mode-apply();
+
+    property <bool> controls-blocked: health >= 2 || !has-state || !mode-write-allowed || mode-busy;
+    property <bool> show-active: has-state && health < 2;
+
+    border-radius: 13px;
+    background: pal.surface;
+    border-width: 1px;
+    border-color: pal.rule;
+
+    VerticalLayout {
+        padding: compact ? 9px : 12px;
+        spacing: compact ? 6px : 8px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 6px;
+
+            Text {
+                text: "Charging Mode";
+                font-size: compact ? 11.5px : 12.5px;
+                font-weight: 600;
+                color: pal.ink;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: !has-state
+                    ? mode-status-text
+                    : !mode-write-allowed
+                    ? "View only · Unlock in System"
+                    : mode-status-text;
+                font-size: compact ? 9.5px : 10px;
+                font-weight: 600;
+                overflow: elide;
+                color: !has-state || !mode-write-allowed || health == 5
+                    ? pal.quiet
+                    : health == 3
+                    ? (dark ? #fda4af : #be123c)
+                    : health == 2
+                    ? (dark ? #a5b4fc : #4338ca)
+                    : health == 4
+                    ? (dark ? #7dd3fc : #0369a1)
+                    : mode-busy
+                    ? (dark ? #fbbf24 : #b45309)
+                    : pal.accent;
+                vertical-alignment: center;
+            }
+        }
+
+        if confirm-mode < 0 : GridLayout {
+            spacing: compact ? 5px : 6px;
+
+            Row {
+                for m in [
+                    { id: 0, label: "Adaptive" },
+                    { id: 1, label: "Thermal-Safe" },
+                ] : Rectangle {
+                    height: compact ? 27px : 30px;
+                    border-radius: 7px;
+                    background: active-mode == m.id && show-active
+                        ? pal.tint
+                        : (b-ta.has-hover && !controls-blocked ? (dark ? #ffffff0e : #0000000a) : pal.glass);
+                    border-width: 1px;
+                    border-color: active-mode == m.id && show-active
+                        ? pal.accent
+                        : pal.rule;
+
+                    Text {
+                        text: m.label;
+                        font-size: compact ? 10.5px : 11px;
+                        font-weight: active-mode == m.id && show-active ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        color: controls-blocked && !(active-mode == m.id && show-active)
+                            ? pal.quiet
+                            : active-mode == m.id && show-active
+                            ? pal.accent
+                            : pal.ink;
+                    }
+
+                    b-ta := TouchArea {
+                        mouse-cursor: controls-blocked ? default : pointer;
+                        clicked => {
+                            if (!controls-blocked) { root.request-mode(m.id); }
+                        }
+                    }
+                    if keyboard && !controls-blocked : KeyTarget { ring: pal.ink; activated => { root.request-mode(m.id); } }
+                }
+            }
+
+            Row {
+                for m in [
+                    { id: 2, label: "Priority C1" },
+                    { id: 3, label: "Priority C1+C3" },
+                ] : Rectangle {
+                    height: compact ? 27px : 30px;
+                    border-radius: 7px;
+                    background: active-mode == m.id && show-active
+                        ? pal.tint
+                        : (b2-ta.has-hover && !controls-blocked ? (dark ? #ffffff0e : #0000000a) : pal.glass);
+                    border-width: 1px;
+                    border-color: active-mode == m.id && show-active
+                        ? pal.accent
+                        : pal.rule;
+
+                    Text {
+                        text: m.label;
+                        font-size: compact ? 10.5px : 11px;
+                        font-weight: active-mode == m.id && show-active ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        color: controls-blocked && !(active-mode == m.id && show-active)
+                            ? pal.quiet
+                            : active-mode == m.id && show-active
+                            ? pal.accent
+                            : pal.ink;
+                    }
+
+                    b2-ta := TouchArea {
+                        mouse-cursor: controls-blocked ? default : pointer;
+                        clicked => {
+                            if (!controls-blocked) { root.request-mode(m.id); }
+                        }
+                    }
+                    if keyboard && !controls-blocked : KeyTarget { ring: pal.ink; activated => { root.request-mode(m.id); } }
+                }
+            }
+        }
+
+        // Two-step confirmation. The warning wraps and the card grows with it.
+        if confirm-mode >= 0 : Rectangle {
+            border-radius: 9px;
+            background: dark ? #1e1a10 : #fffbeb;
+            border-width: 1px;
+            border-color: dark ? #92540d : #f59e0b;
+
+            VerticalLayout {
+                padding: compact ? 8px : 11px;
+                spacing: compact ? 3px : 5px;
+
+                Text {
+                    text: "Switch to " + confirm-mode-name + "?";
+                    font-size: compact ? 11.5px : 12.5px;
+                    font-weight: 600;
+                    color: dark ? #fcd34d : #92400e;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Connected devices may briefly stop charging while the charger changes modes.";
+                    font-size: compact ? 10.5px : 11.5px;
+                    color: dark ? #f1ddb0 : #78350f;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 3px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ConfirmButton { primary: true; dark: root.dark; compact: root.compact; keyboard: root.keyboard; text: "Confirm"; clicked => { root.confirm-mode-apply(); } }
+                    ConfirmButton { dark: root.dark; compact: root.compact; keyboard: root.keyboard; takes-focus: true; text: "Cancel"; clicked => { root.cancel-mode-apply(); } }
+                }
+            }
+        }
+    }
+}
+
+/// Icon button of the Quick Flyout header (Pin, Dashboard, Close) with a 28x28 hit area.
+export component FlyoutIconButton inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark: true;
+    // 0 = pin (unpinned), 1 = pinned, 2 = dashboard, 3 = close
+    in property <int> icon-kind: 0;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <string> tip: "";
+    in property <string> label: "";
+    out property <bool> labelled: root.label != "";
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+
+    width: labelled ? 34px + caption.preferred-width : 28px;
+    height: 28px;
+    border-radius: 7px;
+    caption := Text {
+        visible: root.labelled;
+        x: 26px; width: self.preferred-width;
+        text: root.label; font-size: 11.5px; font-weight: 600;
+        color: ta.has-hover ? pal.ink : root.glyph-col;
+        vertical-alignment: center;
+    }
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.tip;
+    accessible-action-default => { root.clicked(); }
+
+    background: active
+        ? (ta.pressed ? pal.tint : ta.has-hover ? (dark ? #1c3531 : #d1f4e8) : pal.tint)
+        : ta.pressed
+        ? (danger ? (dark ? #3d1822 : #fecdd3) : (dark ? #1c222b : #dce2e9))
+        : ta.has-hover
+        ? (danger ? (dark ? #331921 : #fee2e2) : (dark ? #232a35 : #e4e9ef))
+        : labelled ? pal.tint : transparent;
+    border-width: active || labelled ? 1px : (ta.has-hover ? 1px : 0px);
+    border-color: active
+        ? pal.accent
+        : danger && ta.has-hover
+        ? (dark ? #882638 : #fda4af)
+        : labelled ? pal.accent.transparentize(0.45)
+        : (dark ? #323b48 : #cbd5e1);
+
+    property <color> glyph-col: active || labelled
+        ? pal.accent
+        : danger && ta.has-hover
+        ? (dark ? #fda4af : #be123c)
+        : ta.has-hover
+        ? pal.ink
+        : pal.quiet;
+
+    // 0: Tilted Outline Pushpin (Unpinned — 24×24 optical grid, symmetric about x+y=24)
+    if icon-kind == 0 : Path {
+        width: 16px;
+        height: 16px;
+        x: 6px;
+        y: 6px;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        stroke: root.glyph-col;
+        stroke-width: 1.35px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M14.5 4.5 L19.5 9.5 L18.0 11.0 L16.6 10.4 L13.7 13.3 L14.4 15.7 L13.2 16.9 L7.1 10.8 L8.3 9.6 L10.7 10.3 L13.6 7.4 L13.0 6.0 Z M10.15 13.85 L5.2 18.8";
+    }
+
+    // 1: Solid Upright Pushpin (Pinned — 24×24 optical grid, symmetric about x=12)
+    if icon-kind == 1 : Path {
+        width: 16px;
+        height: 16px;
+        x: 6px;
+        y: 5px;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: root.glyph-col;
+        commands: "M8.5,3.5 L15.5,3.5 C16.05,3.5 16.5,3.95 16.5,4.5 C16.5,5.05 16.05,5.5 15.5,5.5 L14.8,5.5 L14.8,10.3 L17.05,12.2 C17.35,12.45 17.5,12.82 17.5,13.2 L17.5,14.1 C17.5,14.49 17.19,14.8 16.8,14.8 L12.85,14.8 L12.85,19.65 C12.85,20.12 12.47,20.5 12,20.5 C11.53,20.5 11.15,20.12 11.15,19.65 L11.15,14.8 L7.2,14.8 C6.81,14.8 6.5,14.49 6.5,14.1 L6.5,13.2 C6.5,12.82 6.65,12.45 6.95,12.2 L9.2,10.3 L9.2,5.5 L8.5,5.5 C7.95,5.5 7.5,5.05 7.5,4.5 C7.5,3.95 7.95,3.5 8.5,3.5 Z";
+    }
+
+    // Subtle bottom accent indicator bar cleanly inset above the button border
+    if active : Rectangle {
+        width: 10px;
+        height: 2px;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 5px;
+        border-radius: 1px;
+        background: pal.accent;
+    }
+
+    // 2: Dashboard (panel tiles)
+    if icon-kind == 2 : Path {
+        width: 15px;
+        height: 15px;
+        x: 7px;
+        y: 6.5px;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        stroke: root.glyph-col;
+        stroke-width: 1.5px;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M3 3 H10.5 V13 H3 Z M13.5 3 H21 V8 H13.5 Z M13.5 11 H21 V21 H13.5 Z M3 16 H10.5 V21 H3 Z";
+    }
+
+    // 3: Close (Orpheus IconClose — 24×24 optical filled geometry)
+    if icon-kind == 3 : Path {
+        width: 16px;
+        height: 16px;
+        x: 6px;
+        y: 6px;
+        viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: root.glyph-col;
+        commands: "M6.22,6.22 C6.51,5.93 6.99,5.93 7.28,6.22 L12,10.94 L16.72,6.22 C17.01,5.93 17.49,5.93 17.78,6.22 C18.07,6.51 18.07,6.99 17.78,7.28 L13.06,12 L17.78,16.72 C18.07,17.01 18.07,17.49 17.78,17.78 C17.49,18.07 17.01,18.07 16.72,17.78 L12,13.06 L7.28,17.78 C6.99,18.07 6.51,18.07 6.22,17.78 C5.93,17.49 5.93,17.01 6.22,16.72 L10.94,12 L6.22,7.28 C5.93,6.99 5.93,6.51 6.22,6.22 Z";
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    KeyTarget { ring: pal.accent; activated => { root.clicked(); } }
+}
+
+/// The charger's display settings, filled in one place (`AppController::charger_display`).
+export struct ChargerDisplayData {
+    image: image,
+    clock-text: string,
+    date-text: string,
+    caption: string, // what the picture stands for: a settings preview is not an observation
+    evidence: int, // 0 = unavailable, 1 = read back from the charger, 2 = expected or not yet confirmed
+    has-state: bool,
+    clock-enabled: bool,
+    left-aligned: bool,
+    screen-off: bool,
+}
+
+/// Preview of the charger's 560 x 170 screen, used by Overview and Display & Night.
+export component ChargerDisplayPreview inherits VerticalLayout {
+    in property <ChargerDisplayData> display;
+    in property <ThemePaletteData> pal;
+    in property <bool> show-caption: true;
+    spacing: 6px;
+    accessible-role: AccessibleRole.image;
+    accessible-label: "Charger display. " + display.caption;
+
+    bezel := Rectangle {
+        height: (self.width - 12px) * 170 / 560 + 12px;
+        border-radius: 12px;
+        background: #0b0e13;
+        border-width: 1.5px;
+        border-color: #333e52;
+
+        screen := Rectangle {
+            x: 6px; y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            border-radius: 7px;
+            clip: true;
+
+            Image { width: 100%; height: 100%; source: display.image; image-fit: fill; }
+
+            if !display.has-state || display.screen-off : Text {
+                text: display.has-state ? "Expected off" : "Waiting for the charger";
+                font-size: 12px;
+                font-weight: 600;
+                color: #7c8ca3;
+            }
+
+            if display.has-state && !display.screen-off && display.clock-enabled : VerticalLayout {
+                padding-left: display.left-aligned ? screen.width * 0.06 : 0px;
+                alignment: center;
+                Text {
+                    text: display.clock-text;
+                    font-size: screen.height * 0.4;
+                    font-weight: 700;
+                    horizontal-alignment: display.left-aligned ? left : center;
+                    color: #ffffff;
+                }
+                Text {
+                    text: display.date-text;
+                    font-size: max(9px, screen.height * 0.13);
+                    font-weight: 600;
+                    letter-spacing: 0.8px;
+                    horizontal-alignment: display.left-aligned ? left : center;
+                    color: #dbe4f0;
+                }
+            }
+        }
+    }
+
+    if show-caption : HorizontalLayout {
+        height: 15px;
+        spacing: 6px;
+        // Filled = settings the charger reported, ring = expected only, grey = nothing known
+        Rectangle {
+            width: 7px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 7px; border-radius: 3.5px;
+                    background: display.evidence == 1 ? pal.accent : transparent;
+                    border-width: display.evidence == 1 ? 0px : 1.4px;
+                    border-color: display.evidence == 2 ? #f0a83a : pal.quiet;
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: display.caption;
+            font-size: 11px;
+            color: pal.quiet;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+/// One line of information with its weight: what became of a change, or why something is unavailable.
+export component Notice inherits Rectangle {
+    in property <bool> dark: true;
+    in property <int> kind; // 0 = information, 1 = under way, 2 = confirmed, 3 = not applied, 4 = attention
+    in property <string> text;
+    private property <color> tone: kind == 2 ? (dark ? #6ee7b7 : #047857)
+        : kind == 3 ? (dark ? #fda4af : #be123c)
+        : kind == 4 ? (dark ? #fcd34d : #92400e)
+        : (dark ? #9db4d6 : #33527d);
+    border-radius: 8px;
+    background: tone.with-alpha(dark ? 0.10 : 0.08);
+    border-width: 1px;
+    border-color: tone.with-alpha(0.35);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    VerticalLayout {
+        padding: 8px;
+        Text { text: root.text; font-size: 10.5px; color: tone; wrap: word-wrap; }
+    }
+}
+
+/// Button of a sheet, for the keyboard too.
+export component SheetButton inherits Rectangle {
+    in property <bool> dark: true;
+    in property <string> text;
+    in property <bool> warning;
+    callback clicked();
+    height: 30px;
+    border-radius: 7px;
+    background: warning ? (ta.has-hover ? #fbbf4d : #f0a83a) : ta.has-hover ? (dark ? #263249 : #e2e8f0) : (dark ? #1b2434 : #f1f5f9);
+    border-width: warning ? 0px : 1px;
+    border-color: dark ? #334155 : #cbd5e1;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 16px; padding-right: 16px;
+        Text {
+            text: root.text; font-size: 10.5px; font-weight: 700; vertical-alignment: center;
+            color: warning ? #2a1a02 : (dark ? #e2e8f0 : #1e293b);
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    KeyTarget { ring: dark ? #f8fafc : #0f172a; activated => { root.clicked(); } }
+}
+
+/// Titled, scrollable, selectable read-only text with action links on the right.
+export component LogPane inherits VerticalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark: true;
+    in property <string> title;
+    in property <string> note;
+    in property <string> text;
+    in property <string> placeholder;
+    spacing: 6px;
+
+    HorizontalLayout {
+        vertical-stretch: 0;
+        alignment: space-between;
+        HorizontalLayout {
+            spacing: 7px;
+            Text { text: root.title; font-size: 13px; font-weight: 700; color: pal.ink; vertical-alignment: center; }
+            if root.note != "" : Text { text: root.note; font-size: 10.5px; color: pal.quiet; vertical-alignment: center; }
+        }
+        HorizontalLayout { spacing: 12px; @children }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 90px;
+        border-radius: 8px;
+        background: dark ? #0a0d13 : #f4f7fb;
+        border-width: 1px;
+        border-color: pal.rule;
+        clip: true;
+
+        if root.text == "" && root.placeholder != "" : Text {
+            text: root.placeholder; font-size: 11px; color: pal.quiet;
+        }
+        sv := ScrollView {
+            x: 8px; y: 8px;
+            width: parent.width - 10px;
+            height: parent.height - 16px;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, body.preferred-height);
+            body := TextInput {
+                width: sv.visible-width - 4px;
+                height: max(sv.visible-height, self.preferred-height);
+                read-only: true;
+                single-line: false;
+                text: root.text;
+                font-family: "Consolas";
+                font-size: 11px;
+                color: dark ? #b6c2d3 : #334155;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+/// Persistent marker while generated telemetry is on display.
+export component SimulatedBadge inherits Rectangle {
+    in property <bool> dark: true;
+    height: 17px;
+    border-radius: 4px;
+    background: #d97706;
+    accessible-role: AccessibleRole.text;
+    accessible-label: "Simulated data";
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 6px;
+        Text { text: "SIMULATED"; font-size: 9.5px; font-weight: 700; color: #ffffff; vertical-alignment: center; }
+    }
+}
+
+/// One option of a small exclusive choice.
+export component ChoiceChip inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> has-swatch: false;
+    in property <image> swatch;
+    callback clicked();
+    height: detail != "" ? 42px : 28px;
+    border-radius: 7px;
+    background: selected ? pal.tint : ta.has-hover ? pal.rule : pal.glass;
+    border-width: 1px;
+    border-color: selected ? pal.accent : pal.rule;
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px;
+        spacing: 7px;
+        alignment: center;
+        if has-swatch : Image { width: 20px; height: 10px; y: (root.height - 10px) / 2; source: root.swatch; image-fit: fill; }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.text; font-size: 11px; font-weight: root.selected ? 600 : 500;
+                color: root.selected ? pal.ink : pal.quiet;
+                horizontal-alignment: has-swatch ? left : center;
+            }
+            if detail != "" : Text { text: root.detail; font-size: 9.5px; color: pal.quiet; horizontal-alignment: center; }
+        }
+    }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
+}
+
+/// Card title with an optional scope note.
+export component CardTitle inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    in property <string> note;
+    alignment: space-between;
+    spacing: 8px;
+    Text { text: root.text; font-size: 14px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+    if root.note != "" : Text { text: root.note; font-size: 11px; color: pal.quiet; vertical-alignment: center; }
+    @children
+}
+
+export component FieldLabel inherits Text {
+    in property <ThemePaletteData> pal;
+    font-size: 11px;
+    font-weight: 600;
+    color: pal.quiet;
+    vertical-alignment: center;
+}
+
+/// A setting that is either on or off, with its name on the left.
+export component SwitchRow inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark: true;
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled();
+    height: 24px;
+    horizontal-stretch: 0;
+    accessible-role: AccessibleRole.switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(); }
+    HorizontalLayout {
+        spacing: 8px;
+        FieldLabel { pal: root.pal; text: root.text; }
+        VerticalLayout {
+            alignment: center;
+            MiniSwitch {
+                checked: root.checked; dark: root.dark; accent: pal.accent;
+                toggled => { root.toggled(); }
+            }
+        }
+    }
+}

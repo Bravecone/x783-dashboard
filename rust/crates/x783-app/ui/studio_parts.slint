@@ -1,0 +1,341 @@
+// Building blocks shared by the workspaces with sections: Appearance and Display & Night.
+import { ChoiceChip, KeyTarget, MiniSwitch, ThemePaletteData } from "common.slint";
+
+/// Line drawings, 20 x 20.
+export component Glyph inherits Path {
+    /// 0..3 sections of Appearance, 4 screen, 5 calendar, 6 moon, 7 picture, 8 sun, 9 clock, 10 upload, 11 bin,
+    /// 12 information, 13 check, 14 cross, 15 attention, 16 under way
+    in property <int> glyph;
+    in property <color> ink;
+    width: 20px; height: 20px;
+    viewbox-width: 20; viewbox-height: 20;
+    stroke: root.ink; stroke-width: 1.5px; stroke-line-cap: round; stroke-line-join: round;
+    commands: root.glyph == 0 ? "M2 17 H18 M2.5 12.5 L7 7.5 L11 10.5 L17.5 3.5"
+        : root.glyph == 1 ? "M6 3 H16 A1.5 1.5 0 0 1 17.5 4.5 V15.5 A1.5 1.5 0 0 1 16 17 H6 A1.5 1.5 0 0 1 4.5 15.5 V4.5 A1.5 1.5 0 0 1 6 3 Z M7.5 9.5 V7 M11 9.5 V5.8 M14.5 9.5 V7.5 M7.5 13 H14.5"
+        : root.glyph == 2 ? "M10 2.5 A4.2 4.2 0 0 1 10 10.9 A4.2 4.2 0 0 1 10 2.5 M6.4 8.6 A4.2 4.2 0 0 1 6.4 17 A4.2 4.2 0 0 1 6.4 8.6 M13.6 8.6 A4.2 4.2 0 0 1 13.6 17 A4.2 4.2 0 0 1 13.6 8.6"
+        : root.glyph == 3 ? "M3 3.5 H17 A1 1 0 0 1 18 4.5 V15.5 A1 1 0 0 1 17 16.5 H3 A1 1 0 0 1 2 15.5 V4.5 A1 1 0 0 1 3 3.5 Z M2 7.5 H18 M4.5 5.5 H5 M7 5.5 H7.5"
+        : root.glyph == 4 ? "M2 3 H18 V14 H2 Z M10 14 V17.5 M6.5 17.5 H13.5"
+        : root.glyph == 5 ? "M2.5 4 H17.5 V17.5 H2.5 Z M2.5 8.5 H17.5 M6 2 V5.5 M10 2 V5.5 M14 2 V5.5 M6 11.5 H7.5 M10 11.5 H14 M6 14.5 H10"
+        : root.glyph == 6 ? "M9 2.5 A7.8 7.8 0 1 0 17.5 12.6 A6.6 6.6 0 0 1 9 2.5 Z"
+        : root.glyph == 7 ? "M2 3.5 H18 V16.5 H2 Z M2.5 14 L7.5 8.5 L11.5 13 L14 10.5 L17.5 14 M14 6.8 H14.2"
+        : root.glyph == 8 ? "M10 6.6 A3.4 3.4 0 0 1 10 13.4 A3.4 3.4 0 0 1 10 6.6 M10 1.6 V3 M10 17 V18.4 M1.6 10 H3 M17 10 H18.4 M4.1 4.1 L5.1 5.1 M14.9 14.9 L15.9 15.9 M15.9 4.1 L14.9 5.1 M5.1 14.9 L4.1 15.9"
+        : root.glyph == 9 ? "M10 2 A8 8 0 0 1 10 18 A8 8 0 0 1 10 2 M10 5.5 V10 L13 11.8"
+        : root.glyph == 10 ? "M10 13 V2.5 M6.3 6 L10 2.4 L13.7 6 M3 11.5 V17 H17 V11.5"
+        : root.glyph == 11 ? "M3 5 H17 M7.5 5 V2.8 H12.5 V5 M4.8 5 L5.5 17.5 H14.5 L15.2 5 M8.3 8.5 V14.5 M11.7 8.5 V14.5"
+        : root.glyph == 12 ? "M10 2 A8 8 0 0 1 10 18 A8 8 0 0 1 10 2 M10 9 V14 M10 6.2 V6.3"
+        : root.glyph == 13 ? "M3 10.5 L7.5 15 L17 5"
+        : root.glyph == 14 ? "M5 5 L15 15 M15 5 L5 15"
+        : root.glyph == 15 ? "M10 2.8 L18 17 H2 Z M10 8 V12 M10 14.4 V14.5"
+        : "M10 2 A8 8 0 1 1 2 10";
+}
+
+/// Words that act, such as "Resume schedule".
+export component LinkText inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    /// For a screen reader, where the text alone does not say what it is about
+    in property <string> label: root.text;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: words.preferred-width; height: 18px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    words := Text {
+        text: root.text; font-size: 11.5px; font-weight: 500; vertical-alignment: center;
+        color: !root.enabled ? pal.quiet.with-alpha(0.6) : lt-ta.has-hover ? pal.ink : pal.accent;
+    }
+    lt-ta := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; clicked => { root.clicked(); } }
+    if root.enabled : KeyTarget { x: -3px; width: parent.width + 6px; ring: pal.ink; ring-radius: 4px; activated => { root.clicked(); } }
+}
+
+export component Card inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> title;
+    in property <string> note;
+    in property <length> pad: 13px;
+    in property <int> glyph: -1;
+    /// What applies to the card as a whole, on the right of its title
+    in property <string> state;
+    in property <color> state-ink: pal.quiet;
+    /// The card is higher than its content
+    in property <bool> fill;
+    /// Room between the rows, for a page with height to spare
+    in property <length> air: 0px;
+    border-radius: 13px;
+    background: pal.surface;
+    border-width: 1px;
+    border-color: pal.rule;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: root.pad + root.air / 2; spacing: 9px + root.air;
+        if root.title != "" : VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.glyph >= 0 : VerticalLayout {
+                    alignment: center;
+                    Glyph { width: 17px; height: 17px; glyph: root.glyph; ink: pal.accent; }
+                }
+                Text { text: root.title; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                if root.state != "" : Text {
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                    text: root.state; font-size: 11.5px; color: root.state-ink;
+                    horizontal-alignment: right; vertical-alignment: center;
+                }
+            }
+            if root.note != "" : Text { text: root.note; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        }
+        @children
+        if root.fill : Rectangle { vertical-stretch: 1; }
+    }
+}
+
+/// One choice out of several. One stop for the keyboard, then the arrow keys.
+export component Choices inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> label;
+    in property <[string]> names;
+    in property <[image]> swatches;
+    /// Pictures above the names instead of swatches beside them
+    in property <[image]> pictures;
+    in property <length> picture-h: 26px;
+    in property <int> selected: -1;
+    in property <int> columns: names.length;
+    in property <length> cell-h: pictures.length > 0 ? picture-h + 27px : 30px;
+    in property <length> gap: 6px;
+    in property <bool> enabled: true;
+    callback chosen(int);
+    property <length> cell-w: (self.width - (max(1, columns) - 1) * gap) / max(1, columns);
+    property <int> rows: ceil(names.length / max(1, columns));
+    height: rows * cell-h + max(0, rows - 1) * gap;
+    vertical-stretch: 0;
+    for name[i] in names : Rectangle {
+        x: mod(i, root.columns) * (root.cell-w + root.gap);
+        y: floor(i / root.columns) * (root.cell-h + root.gap);
+        width: root.cell-w; height: root.cell-h;
+        if root.pictures.length == 0 : ChoiceChip {
+            width: parent.width; height: parent.height;
+            pal: root.pal; text: name; selected: root.selected == i; enabled: root.enabled;
+            has-swatch: root.swatches.length > 0; swatch: root.swatches[i];
+            clicked => { root.chosen(i); }
+        }
+        if root.pictures.length > 0 : Rectangle {
+            border-radius: 8px;
+            background: root.selected == i ? pal.tint : pic-ta.has-hover ? pal.rule : pal.glass;
+            border-width: root.selected == i ? 1.5px : 1px;
+            border-color: root.selected == i ? pal.accent : pal.rule;
+            accessible-role: AccessibleRole.button;
+            accessible-label: name;
+            accessible-checkable: true;
+            accessible-checked: root.selected == i;
+            accessible-action-default => { if (root.enabled) { root.chosen(i); } }
+            Image {
+                x: 5px; y: 5px; width: parent.width - 10px; height: root.picture-h;
+                source: root.pictures[i]; image-fit: contain;
+            }
+            Text {
+                y: root.picture-h + 7px; height: 16px; width: parent.width;
+                text: name; font-size: 11px; font-weight: root.selected == i ? 600 : 500;
+                color: root.selected == i ? pal.ink : pal.quiet;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            pic-ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.chosen(i); } }
+        }
+    }
+    if root.enabled : KeyTarget {
+        ring: pal.ink; steps: true; ring-radius: 9px;
+        accessible-role: AccessibleRole.groupbox; accessible-label: root.label;
+        step(d) => { root.chosen(mod(root.selected + d + root.names.length, root.names.length)); }
+    }
+}
+
+/// One value out of a list that is too long for `Choices`. The arrow keys change it without opening the list.
+export component Select inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> label;
+    in property <[string]> names;
+    in property <int> selected: -1;
+    callback chosen(int);
+    height: 30px; border-radius: 7px;
+    background: sl-ta.has-hover ? pal.rule : pal.glass;
+    border-width: 1px; border-color: pal.rule;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    accessible-role: AccessibleRole.combobox;
+    accessible-label: root.label;
+    accessible-value: root.names[root.selected];
+    accessible-expandable: true;
+    accessible-action-default => { list.show(); }
+    accessible-action-expand => { list.show(); }
+    Text {
+        x: 11px; width: parent.width - 34px; height: parent.height; overflow: elide;
+        text: root.names[root.selected]; font-size: 12px; color: pal.ink; vertical-alignment: center;
+    }
+    Path {
+        x: parent.width - 21px; y: (parent.height - 6px) / 2; width: 9px; height: 6px; viewbox-width: 9; viewbox-height: 6;
+        commands: "M0.8 1 L4.5 4.8 L8.2 1"; stroke: pal.quiet; stroke-width: 1.4px;
+    }
+    sl-ta := TouchArea { mouse-cursor: pointer; clicked => { list.show(); } }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { list.show(); return accept; }
+            if ((e.text == Key.LeftArrow || e.text == Key.UpArrow) && root.selected > 0) { root.chosen(root.selected - 1); return accept; }
+            if ((e.text == Key.RightArrow || e.text == Key.DownArrow) && root.selected < root.names.length - 1) { root.chosen(root.selected + 1); return accept; }
+            reject
+        }
+        if keys.has-focus : Rectangle { border-width: 1.5px; border-color: pal.ink; border-radius: 7px; }
+    }
+    list := PopupWindow {
+        x: 0px; y: root.height + 3px; width: root.width; height: root.names.length * 26px + 8px;
+        close-policy: PopupClosePolicy.close-on-click;
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if (e.text == Key.Return || e.text == Key.Space || e.text == Key.Escape || e.text == Key.Tab) { list.close(); return accept; }
+                if (e.text == Key.UpArrow && root.selected > 0) { root.chosen(root.selected - 1); }
+                if (e.text == Key.DownArrow && root.selected < root.names.length - 1) { root.chosen(root.selected + 1); }
+                accept
+            }
+        }
+        Rectangle {
+            border-radius: 8px; background: pal.surface; border-width: 1px; border-color: pal.accent;
+            for name[i] in root.names : Rectangle {
+                x: 4px; y: 4px + i * 26px; width: parent.width - 8px; height: 26px; border-radius: 5px;
+                background: li-ta.has-hover ? pal.rule : i == root.selected ? pal.tint : transparent;
+                accessible-role: AccessibleRole.list-item; accessible-label: name;
+                accessible-item-selected: i == root.selected;
+                // A press by a screen reader is no click: without this the list would stay open and take the next click
+                accessible-action-default => { root.chosen(i); list.close(); }
+                Text { x: 8px; height: parent.height; text: name; font-size: 12px; color: pal.ink; vertical-alignment: center; }
+                li-ta := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(i); } }
+            }
+        }
+    }
+}
+
+export component PushButton inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    in property <bool> strong: false;
+    in property <bool> enabled: true;
+    in property <int> glyph: -1;
+    /// Counting it up gives the button the keyboard focus.
+    in property <int> focus-serial;
+    /// Filled with the accent, for the one main action of a card
+    in property <bool> filled: false;
+    callback clicked();
+    height: 28px;
+    width: caption.preferred-width + 24px + (glyph >= 0 ? 21px : 0px);
+    border-radius: 7px;
+    background: !enabled ? transparent : filled ? (pb-ta.has-hover ? pal.accent.darker(0.12) : pal.accent)
+        : pb-ta.has-hover ? pal.rule : strong ? pal.tint : pal.glass;
+    border-width: filled && enabled ? 0px : 1px;
+    border-color: strong && enabled ? pal.accent : pal.rule;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    property <color> words: filled && enabled ? pal.surface : strong ? pal.accent : pal.ink;
+    if root.glyph >= 0 : Glyph { x: 12px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; glyph: root.glyph; ink: root.words; }
+    caption := Text {
+        x: root.glyph >= 0 ? 33px : 0px; width: parent.width - self.x - (root.glyph >= 0 ? 12px : 0px);
+        text: root.text; font-size: 11.5px; font-weight: root.filled ? 600 : 500; color: root.words;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    pb-ta := TouchArea {
+        enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    if root.enabled : KeyTarget {
+        property <int> serial: root.focus-serial;
+        changed serial => { self.focus(); }
+        ring: pal.ink; activated => { root.clicked(); }
+    }
+}
+
+/// Name and explanation on the left, switch on the right.
+export component SettingSwitch inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    vertical-stretch: 0;
+    accessible-role: AccessibleRole.switch;
+    accessible-label: root.text;
+    accessible-description: root.detail;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.toggled(); } }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 2px;
+            Text { text: root.text; font-size: 12px; font-weight: 500; color: pal.ink; wrap: word-wrap; }
+            if root.detail != "" : Text { text: root.detail; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            // Faded, but its position stays readable: it shows what the charger reported last
+            MiniSwitch { opacity: root.enabled ? 1 : 0.45; checked: root.checked; dark: root.dark; accent: pal.accent; toggled => { if (root.enabled) { root.toggled(); } } }
+        }
+    }
+    if root.enabled : KeyTarget { ring: pal.ink; activated => { root.toggled(); } }
+}
+
+/// Shows that a column scrolls, and where it stands. It lies in the gap beside the column, so that the width
+/// of the column does not depend on whether it scrolls.
+export component ScrollMark inherits Rectangle {
+    in property <color> ink;
+    in property <length> shown;
+    in property <length> total;
+    in property <length> offset;
+    width: 4px; border-radius: 2px;
+    visible: total > shown + 1px;
+    background: ink;
+    height: max(24px, shown * (shown / max(1px, total)));
+    y: (shown - self.height) * clamp(-offset / max(1px, total - shown), 0, 1);
+}
+
+export component SectionButton inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> title;
+    in property <string> short;
+    in property <string> detail;
+    in property <int> glyph;
+    in property <bool> selected;
+    in property <bool> narrow;
+    callback clicked();
+    height: narrow ? 58px : 54px;
+    border-radius: 10px;
+    background: selected ? pal.tint : sb-ta.has-hover ? pal.rule : transparent;
+    border-width: selected ? 1px : 0px;
+    border-color: pal.accent;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.title + ". " + root.detail;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    property <color> ink: selected ? pal.accent : sb-ta.has-hover ? pal.ink : pal.quiet;
+    Glyph {
+        x: root.narrow ? (parent.width - 20px) / 2 : 12px;
+        y: root.narrow ? 9px : (parent.height - 20px) / 2;
+        glyph: root.glyph; ink: root.ink;
+    }
+    if !root.narrow : VerticalLayout {
+        x: 43px; width: parent.width - 49px; alignment: center; spacing: 2px;
+        Text { text: root.title; font-size: 13px; font-weight: 600; color: pal.ink; }
+        Text { text: root.detail; font-size: 10.5px; color: pal.quiet; overflow: elide; }
+    }
+    if root.narrow : Text {
+        y: 33px; width: parent.width; text: root.short; font-size: 10.5px; font-weight: root.selected ? 600 : 500;
+        color: root.selected ? pal.ink : pal.quiet; horizontal-alignment: center;
+    }
+    sb-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}

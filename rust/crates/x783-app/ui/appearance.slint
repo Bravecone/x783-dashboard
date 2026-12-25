@@ -1,0 +1,1127 @@
+// Appearance workspace: four sections, each with its settings and a preview of what they change.
+// The previews are the application's own components, filled with fixed example readings by
+// src/state/studio.rs. What is looked at here (section, example, port) lives in `Studio` alone and
+// never reaches the Dashboard, the Flyout or the charger.
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import {
+    ColourSlotData, FieldLabel, IconOptionData, KeyTarget, MetallicSocket, NexodePortTile, PortTileData,
+    ThemeOptionData, ThemePaletteData, TransportLabelData, TransportMarkData,
+} from "common.slint";
+import { FlyoutBody } from "flyout_body.slint";
+import { FlyoutHero } from "flyout_hero.slint";
+import { Card, Choices, PushButton, ScrollMark, SectionButton, SettingSwitch } from "studio_parts.slint";
+import { PortColourNotice, PowerPlot, PowerReadout } from "overview.slint";
+
+/// The Flyout as it would show the example.
+export struct FlyoutPreviewData {
+    pal: ThemePaletteData,
+    health: int,
+    viz-image: image,
+    y-max: string,
+    peak: string,
+    watts: string,
+    has-unit: bool,
+    unit-accent: color,
+    load: string,
+    free: string,
+    note: string,
+    connection: string,
+    age: string,
+    message: string,
+    summary: string,
+    ports: [PortTileData],
+    strip: bool,
+    strip-x0: length,
+    strip-w: length,
+    strip-summary: string,
+}
+
+/// The Overview graph and its reading.
+export struct OverviewPreviewData {
+    pal: ThemePaletteData,
+    health: int,
+    title: string,
+    accent: color,
+    watts: string,
+    has-unit: bool,
+    note: string,
+    average: string,
+    peak: string,
+    trace: image,
+    ticks: [string],
+    times: [string],
+    message: string,
+    strip: image,
+    strip-labels: [TransportLabelData],
+    strip-marks: [TransportMarkData],
+    strip-summary: string,
+    ports: [PortTileData],
+}
+
+export struct TrayStateData { name: string, icon: image }
+
+export global Studio {
+    /// 0 Overview, 1 Flyout, 2 Colours, 3 Application
+    in-out property <int> section: 0;
+    in-out property <int> example: 0;
+    /// Port shown in the previews, or -1. The colour being edited decides it in the Colours section.
+    in-out property <int> port: -1;
+    in property <[string]> examples;
+    in property <OverviewPreviewData> overview;
+    in property <FlyoutPreviewData> flyout;
+    in property <[image]> graph-thumbs;
+    in property <[image]> viz-thumbs;
+    in property <ThemePaletteData> dark-pal;
+    in property <ThemePaletteData> light-pal;
+    in property <image> dark-graph;
+    in property <image> light-graph;
+    in property <[color]> dark-ports;
+    in property <[color]> light-ports;
+    in property <[TrayStateData]> tray-states;
+    in property <string> icon-name;
+    // Sizes of the graphs, for the renderers
+    in-out property <length> plot-w: 420px;
+    in-out property <length> plot-h: 210px;
+    in-out property <length> fly-w: 390px;
+    in-out property <length> fly-h: 102px;
+    in-out property <length> sample-w: 300px;
+    in-out property <length> sample-h: 80px;
+    callback refresh();
+}
+
+/// A reset with what else it changes, or leaves alone.
+component ResetRow inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    in property <string> note;
+    callback clicked();
+    spacing: 12px; padding-left: 13px;
+    Text {
+        horizontal-stretch: 1; min-width: 0px;
+        text: root.note; font-size: 11px; color: pal.quiet; wrap: word-wrap; vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        PushButton { pal: root.pal; text: root.text; clicked => { root.clicked(); } }
+    }
+}
+
+/// Says that the readings are not the charger's.
+component ExampleBadge inherits Rectangle {
+    in property <bool> dark;
+    width: badge.preferred-width + 14px; height: 18px;
+    border-radius: 5px;
+    background: dark ? #23283f : #e6e8fb;
+    border-width: 1px; border-color: dark ? #4a5390 : #a9b0e4;
+    accessible-role: AccessibleRole.text;
+    accessible-label: "The preview shows example readings, not the charger.";
+    badge := Text {
+        text: "EXAMPLE DATA"; font-size: 9.5px; font-weight: 700; color: dark ? #b9c1ff : #4650a5;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+component PreviewBar inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <bool> choice: true;
+    height: 30px;
+    spacing: 8px;
+    Text { text: "Preview"; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+    VerticalLayout { alignment: center; ExampleBadge { dark: root.dark; } }
+    Rectangle { horizontal-stretch: 1; }
+    if root.choice : ComboBox {
+        width: 180px;
+        accessible-label: "Example shown in the preview";
+        model: Studio.examples;
+        current-index: Studio.example;
+        selected => { Studio.example = self.current-index; }
+    }
+}
+
+/// Eight port tiles that choose what the preview shows, and nothing else.
+component PreviewPorts inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <int> health;
+    in property <[PortTileData]> ports;
+    in property <int> selected;
+    in property <int> mode: 0;
+    in property <bool> overview: false;
+    callback chosen(int);
+    height: overview ? 78px : 62px;
+    vertical-stretch: 0;
+    for pt in root.ports : NexodePortTile {
+        x: pt.index * (root.width + 3px) / 8;
+        width: (root.width - 21px) / 8;
+        port: pt; pal: root.pal; dark: root.dark; health: root.health; mode: root.mode;
+        overview: root.overview; compact: !root.overview;
+        selected: root.selected == pt.index;
+        clicked => { root.chosen(root.selected == pt.index ? -1 : pt.index); }
+    }
+    KeyTarget {
+        ring: pal.ink; steps: true; ring-radius: 9px;
+        accessible-role: AccessibleRole.groupbox; accessible-label: "Port shown in the preview";
+        step(d) => { root.chosen(mod(root.selected + 1 + d + 9, 9) - 1); }
+    }
+}
+
+/// Which window a small preview belongs to, what it shows, and the way back to all ports.
+component PreviewTitle inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> back;
+    callback all();
+    height: 22px; spacing: 8px;
+    Text { text: root.text; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+    Text {
+        horizontal-stretch: 1; min-width: 0px; overflow: elide;
+        text: root.detail; font-size: 11.5px; color: pal.quiet; vertical-alignment: center;
+    }
+    if root.back : Text {
+        text: "Show All ports"; font-size: 12px; font-weight: 500;
+        color: all-ta.has-hover ? pal.ink : pal.accent; vertical-alignment: center;
+        accessible-role: AccessibleRole.button; accessible-label: self.text;
+        accessible-action-default => { root.all(); }
+        all-ta := TouchArea { mouse-cursor: pointer; clicked => { root.all(); } }
+        KeyTarget { ring: pal.ink; ring-radius: 4px; activated => { root.all(); } }
+    }
+}
+
+/// The Overview graph with its reading above and the ports below, as on the Overview page.
+component OverviewPreview inherits Rectangle {
+    in property <bool> dark;
+    in property <bool> show-strip;
+    in property <int> selected: -1;
+    /// One line for the reading and small port tiles, below the name of the page.
+    in property <bool> compact: false;
+    in property <length> least-plot: 118px;
+    callback chosen(int);
+    property <ThemePaletteData> pal: Studio.overview.pal;
+    border-radius: 13px;
+    background: pal.surface;
+    border-width: 1px;
+    border-color: pal.rule;
+    min-height: content.min-height;
+    // A graph about half as high as wide, whatever the window. Higher, it would exaggerate every change of power.
+    // The other terms are the parts of the layout below that have a fixed size.
+    in property <length> room;
+    out property <length> ideal: (compact ? 176px : 242px) + (root.room - 73px) * 0.54;
+    // The sizes the renderer has to draw for. They reach it only when they really changed.
+    property <length> pw: plot.width;
+    property <length> ph: plot.height;
+    function measure() { Studio.plot-w = root.pw; Studio.plot-h = root.ph; }
+    init => { root.measure(); }
+    changed pw => { root.measure(); }
+    changed ph => { root.measure(); }
+    content := VerticalLayout {
+        padding-left: 17px; padding-right: 17px;
+        padding-top: root.compact ? 8px : 10px; padding-bottom: root.compact ? 6px : 10px;
+        PreviewTitle {
+            height: root.compact ? 22px : 26px;
+            pal: root.pal; text: root.compact ? "Overview" : Studio.overview.title;
+            detail: root.compact ? Studio.overview.title : "";
+            back: root.selected >= 0; all => { root.chosen(-1); }
+        }
+        if !root.compact : PowerReadout {
+            height: 78px; spacing: 26px; pal: root.pal;
+            number: Studio.overview.watts; has-unit: Studio.overview.has-unit;
+            unit-colour: root.selected >= 0 ? Studio.overview.accent : pal.accent;
+            note: Studio.overview.note; average: Studio.overview.average; peak: Studio.overview.peak;
+        }
+        if root.compact : HorizontalLayout {
+            height: 36px; spacing: 6px;
+            Text {
+                text: Studio.overview.watts; font-size: 26px; font-weight: 500; letter-spacing: -1px; color: pal.ink;
+                vertical-alignment: center;
+            }
+            if Studio.overview.has-unit : Text {
+                y: 3px; height: 36px;
+                text: "W"; font-size: 14px; color: root.selected >= 0 ? Studio.overview.accent : pal.accent;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1; min-width: 0px; overflow: elide; y: 3px; height: 36px;
+                text: Studio.overview.note; font-size: 11.5px; color: pal.quiet; vertical-alignment: center;
+            }
+            Text {
+                y: 3px; height: 36px;
+                text: "Avg " + Studio.overview.average + "   Peak " + Studio.overview.peak;
+                font-size: 11.5px; color: pal.quiet; vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: root.least-plot + 40px;
+            plot := PowerPlot {
+                x: 39px; y: 12px; width: parent.width - 39px; height: parent.height - 40px;
+                live: false;
+                pal: root.pal; trace: Studio.overview.trace;
+                ticks: Studio.overview.ticks; times: Studio.overview.times; message: Studio.overview.message;
+                show-strip: root.show-strip; strip: Studio.overview.strip;
+                strip-labels: Studio.overview.strip-labels; strip-marks: Studio.overview.strip-marks;
+                strip-summary: Studio.overview.strip-summary;
+            }
+        }
+        PreviewPorts {
+            pal: root.pal; dark: root.dark; health: Studio.overview.health; overview: !root.compact;
+            ports: Studio.overview.ports; selected: root.selected;
+            chosen(i) => { root.chosen(i); }
+        }
+    }
+}
+
+/// What a colour belongs to, in that colour: the connector of a port, or bars for the accent of the Flyout.
+component ColourGlyph inherits Rectangle {
+    in property <int> slot;
+    in property <color> colour;
+    in property <bool> dark;
+    width: 30px; height: 18px;
+    if root.slot > 0 : MetallicSocket {
+        port-index: root.slot - 1; lit: true; dark: root.dark; compact: true;
+        accent: root.colour; tongue-glow: root.colour;
+    }
+    if root.slot == 0 : Rectangle {
+        for h[i] in [7px, 11px, 15px] : Rectangle {
+            x: 7px + i * 6px; y: 17px - h; width: 4px; height: h; border-radius: 1px; background: root.colour;
+        }
+    }
+}
+
+/// One port colour: shown, typed, or picked with the Windows dialog.
+component ColourRow inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <ColourSlotData> slot;
+    in property <string> title;
+    in property <bool> selected;
+    in property <bool> wide;
+    callback choose();
+    callback apply(string);
+    callback pick();
+    callback reset();
+    height: 30px;
+    border-radius: 8px;
+    background: selected ? pal.tint : cr-ta.has-hover ? pal.glass : transparent;
+    border-width: selected ? 1px : 0px; border-color: pal.accent;
+    accessible-role: AccessibleRole.list-item; accessible-label: "Colour of " + root.title;
+    accessible-item-selected: root.selected;
+    cr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.choose(); } }
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 5px; spacing: 9px;
+        VerticalLayout {
+            alignment: center;
+            ColourGlyph { slot: root.slot.slot; colour: root.slot.shown; dark: root.dark; }
+        }
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.title; font-size: 12px; font-weight: root.selected ? 600 : 500; color: pal.ink;
+            vertical-alignment: center; overflow: elide;
+        }
+        if slot.changed : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.wide ? undo.preferred-width + 10px : 22px; height: 24px; border-radius: 6px;
+                background: un-ta.has-hover ? pal.rule : transparent;
+                accessible-role: AccessibleRole.button; accessible-label: "Reset " + root.title;
+                accessible-action-default => { root.reset(); }
+                undo := Text {
+                    visible: root.wide;
+                    text: "Reset"; font-size: 11px; color: pal.accent;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                if !root.wide : Path {
+                    x: 5px; y: 6px; width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12;
+                    commands: "M1.5 1.5 V5 H5 M1.8 5 A4.6 4.6 0 1 1 2.2 8.6"; stroke: pal.accent; stroke-width: 1.4px;
+                }
+                un-ta := TouchArea { mouse-cursor: pointer; clicked => { root.reset(); } }
+                KeyTarget { ring: pal.ink; activated => { root.reset(); } }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            edit := LineEdit {
+                // Follows the setting, but never while someone is typing in it
+                property <string> hex: slot.hex;
+                width: 92px; height: 26px; font-size: 12px;
+                init => { self.text = self.hex; }
+                changed hex => { self.text = self.hex; }
+                accepted(t) => { root.apply(t); }
+                changed has-focus => {
+                    if (self.has-focus) { root.choose(); }
+                    else if (self.text != self.hex) { root.apply(self.text); self.text = self.hex; }
+                }
+                accessible-label: "Hex colour of " + root.title;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px; height: 24px; border-radius: 7px;
+                background: slot.swatch; border-width: 1px;
+                border-color: sw-ta.has-hover ? pal.ink : pal.rule;
+                accessible-role: AccessibleRole.button; accessible-label: "Pick a colour for " + root.title;
+                accessible-action-default => { root.pick(); }
+                // A pipette: the colour opens the colour dialog of Windows
+                Path {
+                    width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12;
+                    commands: "M1.2 10.8 L1.6 8.6 L6.6 3.6 L8.4 5.4 L3.4 10.4 Z M5.8 2.8 L9.2 6.2 M7.4 4.4 L9.2 2.6";
+                    stroke: slot.swatch.red * 0.3 + slot.swatch.green * 0.59 + slot.swatch.blue * 0.11 > 130 ? #000000b0 : #ffffffd0;
+                    stroke-width: 1.2px; stroke-line-cap: round; stroke-line-join: round;
+                }
+                sw-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(); } }
+                KeyTarget { ring: pal.ink; activated => { root.pick(); } }
+            }
+        }
+    }
+}
+
+/// The Dashboard in one theme, small. Colours and graph come from the real palettes and renderer.
+component ThemeSample inherits Rectangle {
+    in property <ThemePaletteData> pal;     // of the page around it
+    in property <ThemePaletteData> theme;   // shown
+    in property <image> graph;
+    in property <image> icon;
+    in property <[color]> ports;
+    in property <string> watts;
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> selected;
+    callback clicked();
+    out property <length> graph-w: graph-img.width;
+    out property <length> graph-h: graph-img.height;
+    // Everything in the picture grows with it
+    property <float> k: clamp((self.height - 58px) / 146px, 1, 2);
+    border-radius: 11px;
+    background: selected ? pal.tint : ts-ta.has-hover ? pal.glass : transparent;
+    border-width: selected ? 1.5px : 1px;
+    border-color: selected ? pal.accent : pal.rule;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-label: root.title + ". " + root.detail;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    frame := Rectangle {
+        x: 9px; y: 9px; width: parent.width - 18px; height: parent.height - 58px;
+        border-radius: 7px; clip: true;
+        background: theme.window-bg; border-width: 1px; border-color: theme.rule;
+        property <length> gap: 8px * k;
+        property <length> rail: self.width * 0.27;
+        property <length> body-y: 27px * k;
+        property <length> body-h: self.height - self.body-y - self.gap;
+        Image { x: frame.gap; y: 7px * k; width: 14px * k; height: self.width; source: root.icon; image-fit: contain; }
+        Text { x: 27px * k; y: 6px * k; height: 16px * k; text: "Nexode Pro"; font-size: 10px * k; font-weight: 600; color: theme.ink; vertical-alignment: center; }
+        Rectangle {
+            x: parent.width - 112px * k; y: 8px * k; width: 104px * k; height: 12px * k; border-radius: 4px * k; background: theme.glass;
+            border-width: 1px; border-color: theme.rule;
+            Rectangle { x: 2px * k; y: 2px * k; width: 26px * k; height: 8px * k; border-radius: 3px * k; background: theme.tint; border-width: 1px; border-color: theme.accent; }
+            for i in 3 : Rectangle { x: (34px + i * 23px) * k; y: 5px * k; width: 16px * k; height: 2px * k; background: theme.quiet; }
+        }
+        card := Rectangle {
+            x: frame.gap; y: frame.body-y; width: frame.width - frame.rail - 3 * frame.gap; height: frame.body-h;
+            border-radius: 7px; background: theme.surface; border-width: 1px; border-color: theme.rule;
+            property <length> slot: (self.width - 12px) / 8;
+            Text { x: 9px * k; y: 5px * k; text: root.watts; font-size: 15px * k; font-weight: 500; color: theme.ink; }
+            graph-img := Image {
+                x: 9px * k; y: 25px * k; width: parent.width - 18px * k; height: max(12px, parent.height - 46px * k);
+                source: root.graph; image-fit: fill;
+            }
+            for c[i] in root.ports : Rectangle {
+                width: (i == 7 ? 9px : 17px) * k; height: (i == 7 ? 9px : 8px) * k;
+                x: 6px + i * card.slot + (card.slot - self.width) / 2; y: parent.height - 13px * k - self.height / 2 + 2px * k;
+                border-radius: i == 6 ? 2px : self.height / 2; border-width: 2px; border-color: c;
+            }
+        }
+        for i in 3 : Rectangle {
+            x: frame.width - frame.rail - frame.gap; width: frame.rail;
+            height: (frame.body-h - 2 * 5px * k) / 3; y: frame.body-y + i * (self.height + 5px * k);
+            border-radius: 6px; background: theme.surface; border-width: 1px; border-color: theme.rule;
+            Rectangle { x: 7px * k; y: parent.height * 0.24; width: parent.width * 0.42; height: 3px * k; border-radius: 1px; background: theme.ink.with-alpha(0.75); }
+            Rectangle {
+                x: 7px * k; y: parent.height * 0.24 + 8px * k; width: parent.width - 14px * k; height: 3px * k; border-radius: 1px;
+                background: i == 0 ? theme.accent : theme.rule;
+            }
+        }
+    }
+    Rectangle {
+        x: 13px; y: parent.height - 33px; width: 16px; height: 16px; border-radius: 8px;
+        border-width: 1.5px; border-color: root.selected ? pal.accent : pal.quiet;
+        if root.selected : Rectangle { width: 8px; height: 8px; border-radius: 4px; background: pal.accent; }
+    }
+    Text { x: 38px; y: parent.height - 43px; text: root.title; font-size: 12.5px; font-weight: 600; color: pal.ink; }
+    Text { x: 38px; y: parent.height - 25px; width: parent.width - 46px; text: root.detail; font-size: 11px; color: pal.quiet; overflow: elide; }
+    ts-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component AppearanceStudio inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    /// Width available to the page.
+    in property <length> page: 1024px;
+    in property <int> graph-style;
+    in property <int> graph-palette;
+    in property <[image]> palette-swatches;
+    in property <int> y-scale-mode;
+    in property <bool> overview-transport;
+    in property <int> viz-style;
+    in property <int> theme-id;
+    in property <[ThemeOptionData]> theme-options;
+    in property <image> theme-swatch;
+    in property <int> colour-mapping;
+    in property <int> pixel-pitch;
+    in property <bool> flyout-transport;
+    in property <[ColourSlotData]> slots;
+    in property <int> editing;
+    in property <string> feedback;
+    in property <int> icon-choice;
+    in property <[IconOptionData]> icon-options;
+    in property <image> brand-icon;
+    in property <bool> reduced-motion;
+
+    callback set-graph-style(int);
+    callback set-graph-palette(int);
+    callback set-y-scale-mode(int);
+    callback toggle-overview-transport();
+    callback set-viz-style(int);
+    callback set-colour-theme(int);
+    callback set-colour-mapping(int);
+    callback set-pixel-pitch(int);
+    callback toggle-flyout-transport();
+    callback select-colour-slot(int);
+    callback pick-colour-slot(int);
+    callback apply-colour-hex(int, string);
+    callback toggle-theme();
+    callback set-icon-choice(int);
+    callback toggle-reduced-motion();
+    /// 0 Overview, 1 Flyout, 2 port colours, 3 Flyout accent, 4 everything, 5 and up one port
+    callback reset-appearance(int);
+
+    property <bool> narrow: page < 1000px;
+    property <length> side-w: narrow ? 82px : page < 1200px ? 188px : 214px;
+    property <length> main-w: page - side-w - 11px;
+    /// The two gauges show the present load and have no time axis.
+    property <bool> gauge: viz-style == 0 || viz-style == 3;
+    property <int> section: Studio.section;
+    property <int> example: Studio.example;
+    property <int> port: Studio.port;
+    property <length> pw: Studio.plot-w;
+    property <length> ph: Studio.plot-h;
+    property <length> fw: Studio.fly-w;
+    property <length> fh: Studio.fly-h;
+    property <length> sw: Studio.sample-w;
+    property <length> sh: Studio.sample-h;
+    property <bool> asking: false;
+    changed section => { root.asking = false; Studio.refresh(); }
+    changed example => { Studio.refresh(); }
+    changed port => { Studio.refresh(); }
+    changed pw => { Studio.refresh(); }
+    changed ph => { Studio.refresh(); }
+    changed fw => { Studio.refresh(); }
+    changed fh => { Studio.refresh(); }
+    changed sw => { Studio.refresh(); }
+    changed sh => { Studio.refresh(); }
+    spacing: 11px;
+
+    // ---------------------------------------------------------------- Sections
+    Rectangle {
+        width: root.side-w;
+        border-radius: 14px; background: pal.surface; border-width: 1px; border-color: pal.rule;
+        VerticalLayout {
+            padding: root.narrow ? 6px : 9px; alignment: start; spacing: 4px;
+            for s[i] in [
+                { t: "Overview", s: "Overview", d: "Graph, palette, scale" },
+                { t: "Flyout", s: "Flyout", d: "Style, theme, colours" },
+                { t: "Colours", s: "Colours", d: "Ports and accent" },
+                { t: "Application", s: "App", d: "Theme, icon, motion" },
+            ] : SectionButton {
+                pal: root.pal; title: s.t; short: s.s; detail: s.d; glyph: i;
+                selected: Studio.section == i; narrow: root.narrow;
+                clicked => { Studio.section = i; }
+            }
+        }
+        Rectangle {
+            x: root.narrow ? 6px : 9px; y: self.x;
+            width: parent.width - 2 * self.x; height: (root.narrow ? 58px : 54px) * 4 + 12px;
+            KeyTarget {
+                ring: pal.ink; steps: true; ring-radius: 11px;
+                accessible-role: AccessibleRole.tab-list; accessible-label: "Appearance sections";
+                step(d) => { Studio.section = mod(Studio.section + d + 4, 4); }
+            }
+        }
+        if !root.narrow : Text {
+            x: 14px; y: parent.height - self.height - 12px; width: parent.width - 28px;
+            text: "Changes apply at once and are saved. Previews never control the charger.";
+            font-size: 10.5px; color: pal.quiet; wrap: word-wrap;
+        }
+    }
+
+    VerticalLayout {
+        width: root.main-w;
+        // -------------------------------------------------------- Overview
+        if Studio.section == 0 : HorizontalLayout {
+            property <length> settings-w: root.main-w < 860px ? 296px : root.main-w < 1150px ? 340px : 400px;
+            spacing: 11px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 7px;
+                PreviewBar { pal: root.pal; dark: root.dark; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    ov-flick := Flickable {
+                        x: 0px; y: 0px;
+                        content-width: self.width; content-height: max(self.height, ov-prev.min-height);
+                        ov-prev := OverviewPreview {
+                            room: root.main-w - settings-w - 11px;
+                            y: 0px; width: parent.width; height: min(parent.content-height, max(self.min-height, self.ideal));
+                            dark: root.dark; show-strip: root.overview-transport; selected: Studio.port;
+                            chosen(i) => { Studio.port = i; }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: settings-w;
+                ov-set := Flickable {
+                    x: 0px; y: 0px;
+                    content-width: self.width; content-height: max(self.height, ov-col.preferred-height);
+                    ov-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start; spacing: 9px;
+                        Card {
+                            pal: root.pal; title: "Graph style";
+                            Choices {
+                                pal: root.pal; label: "Graph style"; names: ["Line", "Pixel", "Bars"];
+                                pictures: Studio.graph-thumbs; picture-h: 34px;
+                                selected: root.graph-style; chosen(i) => { root.set-graph-style(i); }
+                            }
+                        }
+                        Card {
+                            pal: root.pal; title: "Palette"; note: "Colours the graph of All ports.";
+                            Choices {
+                                pal: root.pal; label: "Palette"; names: ["Aurora", "Jade", "Sunset", "Spectrum"]; columns: 2;
+                                swatches: root.palette-swatches;
+                                selected: root.graph-palette; chosen(i) => { root.set-graph-palette(i); }
+                            }
+                            if Studio.port >= 0 : PortColourNotice {
+                                pal: root.pal; swatch: Studio.overview.accent; title: Studio.overview.title;
+                                keyboard: true;
+                                back => { Studio.port = -1; }
+                            }
+                        }
+                        Card {
+                            pal: root.pal; title: "Scale"; note: "Shared: the graph of the Flyout uses it too.";
+                            Choices {
+                                pal: root.pal; label: "Scale"; names: ["Auto scale", "Fixed 300 W"];
+                                selected: root.y-scale-mode; chosen(i) => { root.set-y-scale-mode(i); }
+                            }
+                        }
+                        Card {
+                            pal: root.pal;
+                            SettingSwitch {
+                                pal: root.pal; dark: root.dark; text: "Transport history";
+                                detail: "Cloud and Bluetooth below the graph, and changes above it.";
+                                checked: root.overview-transport; toggled => { root.toggle-overview-transport(); }
+                            }
+                        }
+                        ResetRow {
+                            pal: root.pal; text: "Reset Overview";
+                            note: "Includes the scale, so the Flyout changes too.";
+                            clicked => { root.reset-appearance(0); }
+                        }
+                    }
+                }
+                ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: ov-set.height; total: ov-set.content-height; offset: ov-set.content-y; }
+            }
+        }
+
+        // -------------------------------------------------------- Flyout
+        if Studio.section == 1 : HorizontalLayout {
+            property <length> settings-w: min(600px, root.main-w - 440px - 11px);
+            // Beside a wide window there is room around the Flyout
+            property <bool> roomy: root.main-w - settings-w - 11px >= 500px;
+            spacing: 11px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 7px;
+                PreviewBar { pal: root.pal; dark: root.dark; }
+                stage := Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    if roomy : Rectangle {
+                        y: 0px; height: min(parent.height, 640px); border-radius: 13px;
+                        background: pal.glass; border-width: 1px; border-color: pal.rule;
+                    }
+                    // The window of the Flyout is 440 x 608. With less height it scrolls, like the real one.
+                    fly-frame := Rectangle {
+                        property <ThemePaletteData> fp: Studio.flyout.pal;
+                        width: 440px; height: min(608px, stage.height - (roomy ? 32px : 0px));
+                        x: roomy ? (parent.width - self.width) / 2 : 0px; y: roomy ? 16px : 0px;
+                        background: self.fp.window-bg; border-width: 1px; border-color: self.fp.rule; border-radius: 8px; clip: true;
+                        fly-flick := Flickable {
+                            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                            content-width: self.width; content-height: max(self.height, fly.min-height);
+                            fly := FlyoutBody {
+                                width: parent.width; height: parent.content-height;
+                                keyboard: false;
+                                dark: root.dark; pal: Studio.flyout.pal; brand-icon: root.brand-icon;
+                                selected-port: Studio.port; health: Studio.flyout.health; has-device-state: true;
+                                viz-style: root.viz-style; theme-swatch: root.theme-swatch;
+                                history-window: 1; y-scale-mode: root.y-scale-mode;
+                                viz-y-max-text: Studio.flyout.y-max; viz-peak-text: Studio.flyout.peak;
+                                hero-watts-num: Studio.flyout.watts; hero-has-unit: Studio.flyout.has-unit;
+                                hero-unit-accent: Studio.flyout.unit-accent;
+                                metric1-val: Studio.flyout.load; metric2-val: Studio.flyout.free;
+                                hero-note: Studio.flyout.note; transport-pill-text: Studio.flyout.connection;
+                                reading-age: Studio.flyout.age; graph-message: Studio.flyout.message;
+                                selected-summary-text: Studio.flyout.summary;
+                                display-summary-text: Studio.flyout.health == 2 ? "80% · Depths · Screen off" : "80% · Depths · Night off";
+                                active-mode: 0; mode-status-text: "Preview only"; mode-write-allowed: true;
+                                ports: Studio.flyout.ports; viz-image: Studio.flyout.viz-image;
+                                transport-strip: Studio.flyout.strip; strip-x0: Studio.flyout.strip-x0;
+                                strip-w: Studio.flyout.strip-w; transport-summary: Studio.flyout.strip-summary;
+                                property <length> gw: self.plot-w;
+                                property <length> gh: self.plot-h;
+                                function measure() { Studio.fly-w = self.gw; Studio.fly-h = self.gh; }
+                                init => { self.measure(); }
+                                changed gw => { self.measure(); }
+                                changed gh => { self.measure(); }
+                            }
+                            // The charging modes would reach the charger, so they are covered and say why
+                            Rectangle {
+                                x: 13px; y: fly.mode-y + 26px; width: parent.width - 26px; height: fly.mode-h - 27px;
+                                border-radius: 12px; background: Studio.flyout.pal.surface.with-alpha(0.72);
+                                Rectangle {
+                                    width: only.preferred-width + 28px; height: 28px; border-radius: 14px;
+                                    background: Studio.flyout.pal.window-bg; border-width: 1px; border-color: Studio.flyout.pal.quiet.with-alpha(0.6);
+                                    only := Text {
+                                        text: "Preview only. It cannot change the charger."; font-size: 11.5px; font-weight: 500;
+                                        color: Studio.flyout.pal.ink; horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            // Everything here is only looked at. A click on a port shows that port.
+                            TouchArea {
+                                property <int> at: self.mouse-y >= fly.ports-y && self.mouse-y < fly.ports-y + fly.ports-h
+                                    && self.mouse-x > 20px && self.mouse-x < self.width - 20px
+                                    ? clamp(floor((self.mouse-x - 20px) / ((self.width - 40px) / 8)), 0, 7) : -1;
+                                mouse-cursor: self.at >= 0 ? pointer : default;
+                                clicked => { if (self.at >= 0) { Studio.port = Studio.port == self.at ? -1 : self.at; } }
+                            }
+                        }
+                        ScrollMark { x: parent.width - 6px; ink: parent.fp.rule; shown: fly-flick.height; total: fly-flick.content-height; offset: fly-flick.content-y; }
+                    }
+                }
+            }
+            Rectangle {
+                width: parent.settings-w;
+                fl-set := Flickable {
+                    x: 0px; y: 0px;
+                    content-width: self.width; content-height: max(self.height, fl-col.preferred-height);
+                    fl-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start; spacing: 9px;
+                        Card {
+                            pal: root.pal; title: "Visualization";
+                            Choices {
+                                pal: root.pal; label: "Visualization"; names: ["Precision", "Pixel", "Scope", "Radial", "Minimal"];
+                                pictures: Studio.viz-thumbs; picture-h: 30px; gap: 5px;
+                                selected: root.viz-style; chosen(i) => { root.set-viz-style(i); }
+                            }
+                            if root.viz-style == 1 : HorizontalLayout {
+                                spacing: 10px;
+                                FieldLabel { pal: root.pal; text: "Pixel pitch"; }
+                                Choices {
+                                    horizontal-stretch: 1;
+                                    pal: root.pal; label: "Pixel pitch"; names: ["3", "4", "5", "6", "7"]; cell-h: 26px; gap: 5px;
+                                    selected: root.pixel-pitch - 3; chosen(i) => { root.set-pixel-pitch(i + 3); }
+                                }
+                            }
+                            if !root.gauge : SettingSwitch {
+                                pal: root.pal; dark: root.dark; text: "Transport history";
+                                detail: "Cloud and Bluetooth at the lower edge of the graph.";
+                                checked: root.flyout-transport; toggled => { root.toggle-flyout-transport(); }
+                            }
+                            if root.gauge : Text {
+                                text: "This style shows the present load on a fixed scale up to 300 W. It has no time axis and no transport history.";
+                                font-size: 11px; color: pal.quiet; wrap: word-wrap;
+                            }
+                        }
+                        Card {
+                            pal: root.pal; title: "Colour theme"; note: "Also sets the colour mode that suits it, and its own accent.";
+                            Choices {
+                                pal: root.pal; label: "Colour theme"; columns: parent.width < 390px ? 2 : 3;
+                                names: [root.theme-options[0].name, root.theme-options[1].name, root.theme-options[2].name,
+                                    root.theme-options[3].name, root.theme-options[4].name, root.theme-options[5].name];
+                                swatches: [root.theme-options[0].swatch, root.theme-options[1].swatch, root.theme-options[2].swatch,
+                                    root.theme-options[3].swatch, root.theme-options[4].swatch, root.theme-options[5].swatch];
+                                selected: root.theme-id; chosen(i) => { root.set-colour-theme(i); }
+                            }
+                        }
+                        Card {
+                            pal: root.pal; title: "Colour mode";
+                            Choices {
+                                pal: root.pal; label: "Colour mode"; names: ["Single colour", "Port", "Gradient"];
+                                selected: root.colour-mapping; chosen(i) => { root.set-colour-mapping(i); }
+                            }
+                            Text {
+                                text: root.colour-mapping == 0 ? "One accent for the graph and every port. Set it under Colours."
+                                    : root.colour-mapping == 1 ? "Every port has its assigned colour. Set them under Colours."
+                                    : "The colours of the theme run across the graph and the ports.";
+                                font-size: 11px; color: pal.quiet; wrap: word-wrap;
+                            }
+                        }
+                        if !root.gauge : Card {
+                            pal: root.pal;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                    Text { text: "Scale: " + (root.y-scale-mode == 0 ? "Auto scale" : "Fixed 300 W"); font-size: 12px; font-weight: 500; color: pal.ink; }
+                                    Text { text: "Shared with the graph of the Overview."; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PushButton { pal: root.pal; text: "Change in Overview"; clicked => { Studio.section = 0; } }
+                                }
+                            }
+                        }
+                        ResetRow {
+                            pal: root.pal; text: "Reset Flyout";
+                            note: "Keeps the shared scale and the port colours.";
+                            clicked => { root.reset-appearance(1); }
+                        }
+                    }
+                }
+                ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: fl-set.height; total: fl-set.content-height; offset: fl-set.content-y; }
+            }
+        }
+
+        // -------------------------------------------------------- Colours
+        if Studio.section == 2 : HorizontalLayout {
+            property <length> settings-w: root.main-w < 860px ? 330px : root.main-w < 1150px ? 390px : 440px;
+            property <length> room: root.main-w - settings-w - 11px;
+            spacing: 11px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 7px;
+                PreviewBar { pal: root.pal; dark: root.dark; choice: false; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    co-flick := Flickable {
+                        x: 0px; y: 0px;
+                        content-width: self.width; content-height: max(self.height, co-prev.min-height);
+                        co-prev := VerticalLayout {
+                            width: parent.width; height: parent.content-height;
+                            spacing: 9px;
+                            OverviewPreview {
+                                vertical-stretch: 1; max-height: self.ideal; room: room;
+                                compact: true; least-plot: 64px;
+                                dark: root.dark; show-strip: root.overview-transport; selected: root.editing - 1;
+                                chosen(i) => { root.select-colour-slot(i + 1); }
+                            }
+                            Rectangle {
+                                property <ThemePaletteData> fp: Studio.flyout.pal;
+                                vertical-stretch: 1;
+                                max-height: 186px + max(125px, room * 0.36);
+                                border-radius: 13px; background: self.fp.window-bg; border-width: 1px; border-color: self.fp.rule;
+                                VerticalLayout {
+                                    padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 6px; spacing: 4px;
+                                    HorizontalLayout {
+                                        padding-left: 7px; padding-right: 7px;
+                                        PreviewTitle {
+                                            pal: Studio.flyout.pal; text: "Flyout";
+                                            detail: ["Precision", "Pixel", "Scope", "Radial", "Minimal"][root.viz-style] + " · colour mode " + ["Single colour", "Port", "Gradient"][root.colour-mapping];
+                                        }
+                                    }
+                                    Rectangle {
+                                        vertical-stretch: 1; min-height: hero.min-height;
+                                        hero := FlyoutHero {
+                                            x: 0px; y: 0px;
+                                            width: parent.width; height: parent.height;
+                                            compact: true; compact-most: max(125px, room * 0.36);
+                                            dark: root.dark; pal: Studio.flyout.pal; health: Studio.flyout.health;
+                                            selected-port: root.editing - 1; viz-style: root.viz-style; theme-swatch: root.theme-swatch;
+                                            history-window: 1; y-scale-mode: root.y-scale-mode;
+                                            viz-y-max-text: Studio.flyout.y-max; viz-peak-text: Studio.flyout.peak;
+                                            hero-watts-num: Studio.flyout.watts; hero-has-unit: Studio.flyout.has-unit;
+                                            hero-unit-accent: Studio.flyout.unit-accent;
+                                            metric1-val: Studio.flyout.load; metric2-val: Studio.flyout.free;
+                                            hero-note: Studio.flyout.note; transport-pill-text: Studio.flyout.connection;
+                                            reading-age: Studio.flyout.age; graph-message: Studio.flyout.message;
+                                            viz-image: Studio.flyout.viz-image;
+                                            property <length> gw: self.plot-w;
+                                            property <length> gh: self.plot-h;
+                                            function measure() { Studio.fly-w = self.gw; Studio.fly-h = self.gh; }
+                                            init => { self.measure(); }
+                                            changed gw => { self.measure(); }
+                                            changed gh => { self.measure(); }
+                                        }
+                                        TouchArea { }
+                                    }
+                                    PreviewPorts {
+                                        pal: Studio.flyout.pal; dark: root.dark; health: Studio.flyout.health;
+                                        mode: root.viz-style == 2 || root.viz-style == 4 ? 1 : 0;
+                                        ports: Studio.flyout.ports; selected: root.editing - 1;
+                                        chosen(i) => { root.select-colour-slot(i + 1); }
+                                    }
+                                }
+                            }
+                            // Takes height only when both previews have reached their proportions
+                            Rectangle { vertical-stretch: 0.0001; }
+                        }
+                    }
+                    ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: co-flick.height; total: co-flick.content-height; offset: co-flick.content-y; }
+                }
+            }
+            Rectangle {
+                width: settings-w;
+                co-set := Flickable {
+                    x: 0px; y: 0px;
+                    content-width: self.width; content-height: max(self.height, co-col.preferred-height);
+                    co-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start; spacing: 9px;
+                        Card {
+                            pal: root.pal;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 2px; alignment: center;
+                                    Text { text: "Port colours"; font-size: 13.5px; font-weight: 600; color: pal.ink; }
+                                    Text {
+                                        text: "Shared by the whole application. The graph of All ports uses the palette.";
+                                        font-size: 11px; color: pal.quiet; wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: start;
+                                    PushButton { pal: root.pal; text: "Reset all ports"; clicked => { root.reset-appearance(2); } }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 1px;
+                                for p in [1, 2, 3, 4, 5, 6, 7, 8] : ColourRow {
+                                    pal: root.pal; dark: root.dark; slot: root.slots[p]; title: root.slots[p].label;
+                                    selected: root.editing == p; wide: root.main-w >= 860px;
+                                    choose => { if (root.editing != p) { root.select-colour-slot(p); } }
+                                    apply(hex) => { root.apply-colour-hex(p, hex); }
+                                    pick => { root.pick-colour-slot(p); }
+                                    reset => { root.reset-appearance(4 + p); }
+                                }
+                            }
+                        }
+                        // Names its target and carries its connector and colour
+                        Card {
+                            pal: root.pal; border-color: pal.accent;
+                            HorizontalLayout {
+                                height: 18px; spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    ColourGlyph { slot: root.editing; colour: root.slots[root.editing].shown; dark: root.dark; }
+                                }
+                                Text {
+                                    horizontal-stretch: 1; vertical-alignment: center;
+                                    text: "Quick colours for " + ["the Flyout accent", "USB-C1", "USB-C2", "USB-C3", "USB-C4", "USB-C5", "USB-C6", "USB-A", "DC"][root.editing];
+                                    font-size: 13px; font-weight: 600; color: pal.ink;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                for quick in [
+                                    { h: "#5ce6b1", c: #5ce6b1 }, { h: "#41f5f2", c: #41f5f2 }, { h: "#46bbff", c: #46bbff },
+                                    { h: "#b698ff", c: #b698ff }, { h: "#ff79bf", c: #ff79bf }, { h: "#ff8b51", c: #ff8b51 },
+                                    { h: "#ffb95c", c: #ffb95c }, { h: "#e5ed7a", c: #e5ed7a }, { h: "#f4f7f8", c: #f4f7f8 },
+                                ] : Rectangle {
+                                    property <bool> used: root.slots[root.editing].hex == quick.h;
+                                    horizontal-stretch: 1; height: 22px; border-radius: 6px;
+                                    background: quick.c;
+                                    border-width: self.used ? 2px : 1px; border-color: self.used || qk-ta.has-hover ? pal.ink : #00000033;
+                                    accessible-role: AccessibleRole.button; accessible-label: "Use " + quick.h;
+                                    accessible-action-default => { root.apply-colour-hex(root.editing, quick.h); }
+                                    qk-ta := TouchArea { mouse-cursor: pointer; clicked => { root.apply-colour-hex(root.editing, quick.h); } }
+                                    KeyTarget { ring: pal.ink; activated => { root.apply-colour-hex(root.editing, quick.h); } }
+                                }
+                            }
+                            Text {
+                                text: root.feedback != "" ? root.feedback : "Select a port or the accent to change its colour.";
+                                font-size: 11px; color: root.feedback != "" ? pal.ink : pal.quiet; overflow: elide;
+                            }
+                        }
+                        Card {
+                            pal: root.pal; title: "Flyout colours";
+                            ColourRow {
+                                pal: root.pal; dark: root.dark; slot: root.slots[0]; title: "Accent";
+                                selected: root.editing == 0; wide: root.main-w >= 860px;
+                                choose => { if (root.editing != 0) { root.select-colour-slot(0); } }
+                                apply(hex) => { root.apply-colour-hex(0, hex); }
+                                pick => { root.pick-colour-slot(0); }
+                                reset => { root.reset-appearance(3); }
+                            }
+                            Choices {
+                                pal: root.pal; label: "Colour mode of the Flyout"; names: ["Single colour", "Port", "Gradient"];
+                                selected: root.colour-mapping; chosen(i) => { root.set-colour-mapping(i); }
+                            }
+                            Text {
+                                text: root.colour-mapping == 0 ? "Every port has the accent. The port colours show in the Overview only."
+                                    : root.colour-mapping == 1 ? "The Flyout shows the port colours above, in its ports and its graph."
+                                    : "The colours of the Flyout theme run across the ports. The port colours show in the Overview only.";
+                                font-size: 11px; color: pal.quiet; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: co-set.height; total: co-set.content-height; offset: co-set.content-y; }
+            }
+        }
+
+        // -------------------------------------------------------- Application
+        if Studio.section == 3 : Rectangle {
+            ap := Flickable {
+                x: 0px; y: 0px;
+                content-width: self.width; content-height: max(self.height, ap-col.preferred-height);
+                property <length> half: (root.main-w - 9px) / 2;
+                // What the cards below and the texts take. The theme pictures use the rest, up to their proportions.
+                property <length> others: 26px + 34px + 9px + 58px + 2 * 9px + 10px + self.icons-h + self.lower-h;
+                property <length> icons-h: 172px;
+                property <length> lower-h: 96px;
+                ap-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start; spacing: 9px;
+                    Card {
+                        pal: root.pal; title: "Interface theme";
+                        note: "For all windows, pages and menus. Graph palettes and port colours keep their own choice.";
+                        theme-row := Rectangle {
+                            property <length> each: (root.main-w - 26px - 12px) / 2;
+                            height: 58px + clamp(ap.height - ap.others, 112px, self.each * 0.5);
+                            HorizontalLayout {
+                                spacing: 12px; alignment: start;
+                                dark-sample := ThemeSample {
+                                    width: theme-row.each;
+                                    pal: root.pal; theme: Studio.dark-pal; graph: Studio.dark-graph; icon: root.brand-icon;
+                                    ports: Studio.dark-ports; watts: Studio.overview.watts + " W"; selected: root.dark;
+                                    title: "Dark"; detail: "Low glare, for everyday use.";
+                                    clicked => { if (!root.dark) { root.toggle-theme(); } }
+                                    property <length> gw: self.graph-w;
+                                    property <length> gh: self.graph-h;
+                                    function measure() { Studio.sample-w = self.gw; Studio.sample-h = self.gh; }
+                                    init => { self.measure(); }
+                                    changed gw => { self.measure(); }
+                                    changed gh => { self.measure(); }
+                                }
+                                ThemeSample {
+                                    width: theme-row.each;
+                                    pal: root.pal; theme: Studio.light-pal; graph: Studio.light-graph; icon: root.brand-icon;
+                                    ports: Studio.light-ports; watts: Studio.overview.watts + " W"; selected: !root.dark;
+                                    title: "Light"; detail: "Brighter, for well-lit rooms.";
+                                    clicked => { if (root.dark) { root.toggle-theme(); } }
+                                }
+                            }
+                            KeyTarget {
+                                ring: pal.ink; steps: true; ring-radius: 12px;
+                                accessible-role: AccessibleRole.groupbox; accessible-label: "Interface theme";
+                                step => { root.toggle-theme(); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 9px; height: ap.icons-h;
+                        Card {
+                            width: ap.half;
+                            pal: root.pal; title: "Application icon";
+                            note: "For the window headers, the taskbar and the icon beside the clock.";
+                            Rectangle {
+                                vertical-stretch: 1;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    for ic in root.icon-options : Rectangle {
+                                        horizontal-stretch: 1; preferred-width: 0px; border-radius: 9px;
+                                        background: icon-choice == ic.id ? pal.tint : ic-ta.has-hover ? pal.rule : pal.glass;
+                                        border-width: icon-choice == ic.id ? 1.5px : 1px;
+                                        border-color: icon-choice == ic.id ? pal.accent : pal.rule;
+                                        accessible-role: AccessibleRole.radio-button;
+                                        accessible-label: ic.name; accessible-description: ic.subtitle;
+                                        accessible-checkable: true; accessible-checked: icon-choice == ic.id;
+                                        accessible-action-default => { root.set-icon-choice(ic.id); }
+                                        Image { y: (parent.height - 66px) / 2; width: 42px; height: 42px; source: ic.preview; image-fit: contain; }
+                                        Text {
+                                            y: (parent.height - 66px) / 2 + 49px; width: parent.width;
+                                            text: ic.name; font-size: 12px; font-weight: icon-choice == ic.id ? 600 : 500; color: pal.ink;
+                                            horizontal-alignment: center; overflow: elide;
+                                        }
+                                        ic-ta := TouchArea { mouse-cursor: pointer; clicked => { root.set-icon-choice(ic.id); } }
+                                    }
+                                }
+                                KeyTarget {
+                                    ring: pal.ink; steps: true; ring-radius: 10px;
+                                    accessible-role: AccessibleRole.groupbox; accessible-label: "Application icon";
+                                    step(d) => { root.set-icon-choice(mod(root.icon-choice + d + 3, 3)); }
+                                }
+                            }
+                        }
+                        Card {
+                            width: ap.half;
+                            pal: root.pal; title: "Icon beside the clock";
+                            note: Studio.icon-name + " as it shows the state of the charger.";
+                            HorizontalLayout {
+                                vertical-stretch: 1; spacing: 5px;
+                                for st in Studio.tray-states : VerticalLayout {
+                                    horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; spacing: 5px;
+                                    accessible-role: AccessibleRole.text; accessible-label: st.name;
+                                    Rectangle {
+                                        vertical-stretch: 1;
+                                        border-radius: 7px; background: pal.glass; border-width: 1px; border-color: pal.rule;
+                                        Image { width: 24px; height: 24px; source: st.icon; image-fit: contain; }
+                                    }
+                                    Text { height: 28px; text: st.name; font-size: 10.5px; color: pal.quiet; horizontal-alignment: center; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 9px; min-height: ap.lower-h;
+                        Card {
+                            width: ap.half;
+                            pal: root.pal;
+                            SettingSwitch {
+                                vertical-stretch: 1;
+                                pal: root.pal; dark: root.dark; text: "Reduced motion";
+                                detail: "The scale of the Flyout graph jumps to a new value instead of gliding there. Nothing else on the graphs moves by itself.";
+                                checked: root.reduced-motion; toggled => { root.toggle-reduced-motion(); }
+                            }
+                        }
+                        Card {
+                            width: ap.half;
+                            pal: root.pal;
+                            HorizontalLayout {
+                                vertical-stretch: 1; spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                    Text {
+                                        text: root.asking ? "Reset the choices of all four sections?" : "Reset all appearance";
+                                        font-size: 12px; font-weight: 500; color: pal.ink; wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "Overview, Flyout, colours, icon and motion. Dark or Light stays as it is.";
+                                        font-size: 11px; color: pal.quiet; wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        if root.asking : PushButton { pal: root.pal; text: "Cancel"; clicked => { root.asking = false; } }
+                                        PushButton {
+                                            pal: root.pal; text: root.asking ? "Reset" : "Reset…"; strong: root.asking;
+                                            clicked => {
+                                                if (root.asking) { root.asking = false; root.reset-appearance(4); } else { root.asking = true; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: ap.height; total: ap.content-height; offset: ap.content-y; }
+        }
+    }
+}

@@ -1,0 +1,31 @@
+# Build output
+/rust/target/
+/rust/artifacts/
+
+# Never publish: UGREEN material
+*.apk
+*.apks
+*.xapk
+*.so
+*.dex
+
+# Never publish: credentials, personal settings, logs and recordings
+*.bin
+*.dpapi
+*.dpapi.lock
+*.key
+*.pem
+*.pfx
+*.secret
+*.sqlite*
+.env
+settings*.json
+*.log
+*.jsonl
+*.csv
+
+# Editors and systems
+.vs/
+.vscode/
+.idea/
+Thumbs.db

@@ -1,0 +1,32 @@
+[package]
+name = "x783-cloud"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Native async UGREEN Cloud engine, account session manager, RTCX gateway, and wallpaper pipeline for X783"
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+hmac.workspace = true
+image.workspace = true
+jiff.workspace = true
+md-5.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2_10.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+x783-core.workspace = true
+x783-protocol.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

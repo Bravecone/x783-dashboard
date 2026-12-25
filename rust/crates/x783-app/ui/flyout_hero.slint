@@ -1,0 +1,473 @@
+// The flyout's power card. The Quick Flyout and the Appearance preview use this same component,
+// so the preview always has the real proportions and behaviour.
+import { ConnectionStatus, KeyTarget, ThemePaletteData } from "common.slint";
+
+component Quiet inherits Text {
+    font-size: 11px;
+    vertical-alignment: center;
+}
+
+component ConnectButton inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> label;
+    in property <bool> keyboard;
+    callback clicked();
+    width: 86px;
+    height: 28px;
+    border-radius: 7px;
+    background: cn-ta.has-hover ? pal.rule : pal.tint;
+    border-width: 1px;
+    border-color: pal.accent.transparentize(0.45);
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.label;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: pal.accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    cn-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if keyboard : KeyTarget { ring: pal.ink; activated => { root.clicked(); } }
+}
+
+export component FlyoutHero inherits Rectangle {
+    in property <bool> dark: true;
+    in property <ThemePaletteData> pal;
+    in property <int> health: 5;
+    in property <int> selected-port: -1;
+    in property <int> viz-style: 1;
+    in property <image> theme-swatch;
+    in property <int> history-window: 1;
+    in property <int> y-scale-mode: 0;
+    in property <string> viz-y-max-text;
+    in property <string> viz-peak-text;
+    in property <string> hero-watts-num;
+    in property <bool> hero-has-unit;
+    in property <color> hero-unit-accent;
+    in property <string> metric1-val;
+    in property <string> metric2-val;
+    in property <string> hero-note;
+    in property <string> transport-pill-text;
+    in property <string> reading-age;
+    in property <string> graph-message;
+    in property <image> viz-image;
+    /// Take the free height of the window. Otherwise the card keeps one height for all styles.
+    in property <bool> grows: false;
+    /// Only the reading and the graph, for a preview that needs no controls.
+    in property <bool> compact: false;
+    in property <length> compact-most: 200px;
+    in property <bool> keyboard: false;
+    out property <length> plot-w: max(220px, fly-plot-host.width);
+    out property <length> plot-h: max(root.compact ? 60px : 84px, fly-plot-host.height);
+    // Tooltip anchors: centre x and lower edge of the hovered control, relative to this card
+    out property <bool> theme-hovered: fpal-ta.has-hover;
+    out property <bool> scale-hovered: scale-box.hovered;
+    out property <length> theme-tip-x: fpal-ta.absolute-position.x - root.absolute-position.x + 14px;
+    out property <length> theme-tip-y: fpal-ta.absolute-position.y - root.absolute-position.y + 24px;
+    out property <length> scale-tip-x: scale-box.absolute-position.x - root.absolute-position.x + 26px;
+    out property <length> scale-tip-y: scale-box.absolute-position.y - root.absolute-position.y + 20px;
+    // Transport strip at the lower edge of the graph, drawn with it by `transport_strip` in src/power_viz/styles.rs
+    in property <bool> show-strip: false;
+    in property <length> strip-x0;
+    in property <length> strip-w;
+    in property <string> strip-summary;
+    /// Pointer on the strip as a fraction of the time axis, or -1.
+    out property <float> strip-at: -1;
+    // Anchor of its tooltip: the pointer, and the lower edge of the tooltip
+    out property <length> strip-tip-x: fly-plot-host.absolute-position.x - root.absolute-position.x + root.strip-x0 + root.strip-w * max(0, root.strip-at);
+    out property <length> strip-tip-y: fly-plot-host.absolute-position.y - root.absolute-position.y + fly-plot-host.height - 13px;
+    changed show-strip => { root.strip-at = -1; }
+    callback set-viz-style(int);
+    callback cycle-theme();
+    callback set-history-window(int);
+    callback set-y-scale-mode(int);
+    callback viz-viewport-changed();
+    callback connect();
+
+    // Precision and Radial show the present load on a fixed scale; the others show history.
+    property <bool> gauge: viz-style == 0 || viz-style == 3;
+    // Radial carries the reading inside its ring, so the large number above would repeat it.
+    property <bool> radial: viz-style == 3;
+    property <bool> offline: health == 5;
+    property <bool> tight: gauge && root.width < 380px;
+    property <string> connect-label: transport-pill-text == "Not Set Up" ? "Set up" : "Connect";
+    property <string> load-text: !hero-has-unit ? "" : metric1-val + (selected-port < 0 ? " load" : " of total");
+    property <string> free-text: !hero-has-unit ? "" : metric2-val + (selected-port < 0 ? " free" : " total");
+    property <color> unit-colour: selected-port >= 0 ? hero-unit-accent : pal.live;
+
+    border-radius: 14px;
+    background: pal.surface;
+    border-width: 1px;
+    border-color: health == 3
+        ? (dark ? #5b1c2a : #fda4af)
+        : health == 1
+        ? (dark ? #6b4310 : #fcd34d)
+        : health == 2
+        ? (dark ? #353978 : #a5b4fc)
+        : pal.rule;
+    clip: true;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 7px;
+        spacing: 5px;
+
+        // Style, theme and connection status
+        HorizontalLayout {
+            height: root.compact ? 0px : 28px;
+            visible: !root.compact;
+            spacing: 6px;
+
+            Rectangle {
+                width: min(228px, root.width - 176px);
+                height: 24px;
+                y: 2px;
+                border-radius: 7px;
+                background: pal.glass;
+                border-width: 1px;
+                border-color: pal.rule;
+
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    for label[i] in ["Prec", "Pixel", "Scope", "Radial", "Min"] : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 5px;
+                        background: root.viz-style == i
+                            ? (dark ? #2c343f : #ffffff)
+                            : (fstyle-ta.has-hover ? pal.rule : transparent);
+                        Text {
+                            text: label;
+                            font-size: 10.5px;
+                            font-weight: root.viz-style == i ? 600 : 400;
+                            color: root.viz-style == i || fstyle-ta.has-hover ? pal.ink : pal.quiet;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        fstyle-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-viz-style(i); }
+                        }
+                    }
+                }
+                if keyboard : KeyTarget {
+                    ring: pal.accent; steps: true;
+                    accessible-role: AccessibleRole.groupbox; accessible-label: "Flyout style";
+                    step(d) => { root.set-viz-style(mod(root.viz-style + d + 5, 5)); }
+                }
+            }
+
+            Rectangle {
+                width: 28px;
+                height: 24px;
+                y: 2px;
+                border-radius: 7px;
+                background: fpal-ta.has-hover ? pal.rule : pal.glass;
+                border-width: 1px;
+                border-color: fpal-ta.has-hover ? pal.accent.transparentize(0.35) : pal.rule;
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Next colour theme";
+                accessible-action-default => { root.cycle-theme(); }
+
+                Image {
+                    x: 4px;
+                    y: 6px;
+                    width: 20px;
+                    height: 12px;
+                    source: root.theme-swatch;
+                    image-fit: fill;
+                }
+                fpal-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cycle-theme(); }
+                }
+                if keyboard : KeyTarget { ring: pal.accent; activated => { root.cycle-theme(); } }
+            }
+
+            ConnectionStatus {
+                horizontal-stretch: 1;
+                dark: root.dark;
+                health: root.health;
+                live-accent: pal.accent;
+                text: root.transport-pill-text;
+            }
+        }
+
+        // Reading, load and free capacity
+        if !root.radial : HorizontalLayout {
+            height: 58px;
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 5px;
+                    Text {
+                        text: root.hero-watts-num;
+                        font-size: root.hero-has-unit ? 31px : 24px;
+                        font-weight: 500;
+                        letter-spacing: -1px;
+                        color: pal.ink;
+                        vertical-alignment: bottom;
+                    }
+                    if hero-has-unit : Text {
+                        text: "W";
+                        font-size: 17px;
+                        font-weight: 500;
+                        color: root.unit-colour;
+                        vertical-alignment: bottom;
+                    }
+                }
+                Quiet {
+                    text: root.hero-note;
+                    color: pal.quiet;
+                    overflow: elide;
+                }
+            }
+            if !root.offline : VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                Quiet { text: root.load-text; font-size: 12px; color: pal.quiet; horizontal-alignment: right; }
+                Quiet { text: root.free-text; font-size: 12px; color: pal.quiet; horizontal-alignment: right; }
+            }
+            if root.offline : VerticalLayout {
+                alignment: center;
+                ConnectButton { label: root.connect-label; pal: root.pal; keyboard: root.keyboard; clicked => { root.connect(); } }
+            }
+        }
+
+        fly-plot-host := Rectangle {
+            property <length> fixed-height: root.radial ? 157px : 102px;
+            vertical-stretch: 1;
+            min-height: root.compact ? (root.radial ? 125px : 62px) : root.grows ? 84px : self.fixed-height;
+            preferred-height: self.fixed-height;
+            max-height: root.compact ? max(self.min-height, root.compact-most) : root.grows ? 100000px : self.fixed-height;
+            border-radius: 9px;
+            background: pal.glass;
+            border-width: 1px;
+            border-color: pal.rule;
+            clip: true;
+            changed width => { root.viz-viewport-changed(); }
+            changed height => { root.viz-viewport-changed(); }
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.viz-image;
+                image-fit: fill;
+            }
+
+            // The strip is 4px high, so a little of the space around it reacts as well
+            if root.show-strip : Rectangle {
+                y: parent.height - 12px;
+                height: 12px;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Transport history. " + root.strip-summary;
+                strip-ta := TouchArea {
+                    mouse-cursor: help;
+                    function track() {
+                        root.strip-at = self.has-hover ? clamp((self.mouse-x - root.strip-x0) / max(1px, root.strip-w), 0, 1) : -1;
+                    }
+                    changed mouse-x => { self.track(); }
+                    changed has-hover => { self.track(); }
+                }
+                if root.strip-at >= 0 : Rectangle {
+                    x: root.strip-x0 + root.strip-w * root.strip-at;
+                    y: 3px;
+                    width: 1px;
+                    height: 8px;
+                    background: pal.ink;
+                }
+            }
+
+            // Numbers of the ruler, placed like `precision_layout` in src/power_viz/styles.rs
+            if root.viz-style == 0 : Rectangle {
+                property <length> step: floor((parent.width - 28px) / 60 / 1phx) * 1phx;
+                property <length> left: floor((parent.width - self.step * 60) / 2 / 1phx) * 1phx;
+                property <length> bar: clamp(parent.height * 0.42, 28px, 64px);
+                property <length> line-top: (parent.height - self.bar - 42px) / 2;
+                for value[i] in ["0", "75", "150", "225", "300"] : Text {
+                    x: parent.left + parent.step * 15 * i - self.width / 2;
+                    y: parent.line-top - 1px;
+                    height: 14px;
+                    text: value;
+                    font-size: 10.5px;
+                    color: pal.quiet;
+                    vertical-alignment: center;
+                }
+            }
+
+            // The reading inside the ring, placed like `radial_layout` in src/power_viz/styles.rs
+            if root.radial : Rectangle {
+                property <length> r: min((parent.height - 34px) / 1.588, parent.width * 0.32);
+                property <length> cy: (parent.height - self.r * 1.588 - 18px) / 2 + self.r;
+                VerticalLayout {
+                    width: parent.width;
+                    y: parent.cy - self.preferred-height / 2 + 2px;
+                    height: self.preferred-height;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: root.hero-watts-num;
+                            font-size: root.hero-has-unit ? clamp(r * 0.32, 19px, 34px) : clamp(r * 0.24, 16px, 24px);
+                            font-weight: 500;
+                            letter-spacing: -0.8px;
+                            color: pal.ink;
+                            vertical-alignment: bottom;
+                        }
+                        if hero-has-unit : Text {
+                            text: "W";
+                            font-size: clamp(r * 0.18, 12px, 18px);
+                            font-weight: 500;
+                            color: root.unit-colour;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                    Quiet {
+                        // Without a reading, the reason belongs here and the corner stays free
+                        text: root.hero-has-unit ? root.load-text : root.hero-note;
+                        font-size: 11px;
+                        color: pal.quiet;
+                        horizontal-alignment: center;
+                    }
+                }
+                for value[i] in ["0", "300 W"] : Text {
+                    x: parent.width / 2 + (i == 0 ? -1 : 1) * parent.r * 0.74 - self.width / 2;
+                    y: parent.cy + parent.r * 0.588 + 3px;
+                    text: value;
+                    font-size: 10.5px;
+                    color: pal.quiet;
+                }
+                if root.hero-has-unit : Quiet {
+                    x: 9px; y: 6px;
+                    text: root.hero-note;
+                    font-size: 10.5px;
+                    color: pal.quiet;
+                }
+                if !root.offline : Quiet {
+                    x: parent.width - self.width - 9px; y: 6px;
+                    text: root.free-text;
+                    font-size: 10.5px;
+                    color: pal.quiet;
+                }
+                if root.offline : ConnectButton {
+                    x: parent.width - self.width - 8px; y: 8px;
+                    label: root.connect-label; pal: root.pal; keyboard: root.keyboard;
+                    clicked => { root.connect(); }
+                }
+            }
+
+            if !root.gauge : Text {
+                x: 12px;
+                y: 4px;
+                text: root.viz-y-max-text;
+                font-size: 10px;
+                color: pal.quiet;
+            }
+
+            if root.graph-message != "" : Text {
+                text: root.graph-message;
+                color: pal.quiet;
+                font-size: 11.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // Time range, age of the reading, and the scale (history) or the highest reading (gauges)
+        HorizontalLayout {
+            height: root.compact ? 0px : 22px;
+            visible: !root.compact;
+            spacing: 5px;
+
+            if root.gauge : Quiet { text: root.tight ? "Peak" : "Peak in"; color: pal.quiet; font-size: 10.5px; }
+            Rectangle {
+                width: root.tight ? 98px : 118px;
+                HorizontalLayout {
+                    spacing: 2px;
+                    for label[i] in ["1m", "5m", "15m", "1h"] : Rectangle {
+                        width: root.tight ? 23px : 28px;
+                        height: 20px;
+                        y: 1px;
+                        border-radius: 5px;
+                        background: root.history-window == i
+                            ? pal.tint
+                            : (frng-ta.has-hover ? pal.rule : transparent);
+                        Text {
+                            text: label;
+                            font-size: 10.5px;
+                            font-weight: root.history-window == i ? 600 : 400;
+                            color: root.history-window == i ? pal.accent : pal.quiet;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        frng-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-history-window(i); }
+                        }
+                    }
+                }
+                if keyboard : KeyTarget {
+                    ring: pal.accent; steps: true;
+                    accessible-role: AccessibleRole.groupbox; accessible-label: "Time range";
+                    step(d) => { root.set-history-window(clamp(root.history-window + d, 0, 3)); }
+                }
+            }
+            if root.gauge : Quiet {
+                text: root.viz-peak-text;
+                color: pal.ink;
+                font-size: 10.5px;
+                font-weight: 600;
+            }
+
+            Quiet {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.reading-age;
+                font-size: 10.5px;
+                color: pal.quiet;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+
+            scale-box := Rectangle {
+                out property <bool> hovered: fysc-ta.has-hover && !root.gauge;
+                visible: !root.gauge;
+                width: root.gauge ? 0px : 52px;
+                height: 20px;
+                y: 1px;
+                border-radius: 5px;
+                background: fysc-ta.has-hover ? pal.rule : pal.glass;
+                border-width: 1px;
+                border-color: fysc-ta.has-hover ? pal.accent.transparentize(0.4) : pal.rule;
+                accessible-role: AccessibleRole.button;
+                accessible-label: root.y-scale-mode == 0 ? "Automatic scale" : "Fixed 300 W scale";
+                Text {
+                    text: root.y-scale-mode == 0 ? "Auto" : "300 W";
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    color: root.y-scale-mode == 0 ? pal.accent : pal.quiet;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                fysc-ta := TouchArea {
+                    enabled: !root.gauge;
+                    mouse-cursor: pointer;
+                    clicked => { root.set-y-scale-mode(root.y-scale-mode == 0 ? 1 : 0); }
+                }
+                if keyboard && !root.gauge : KeyTarget {
+                    ring: pal.accent;
+                    activated => { root.set-y-scale-mode(root.y-scale-mode == 0 ? 1 : 0); }
+                }
+            }
+        }
+    }
+}

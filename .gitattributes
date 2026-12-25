@@ -1,0 +1,5 @@
+# Every file is stored and checked out byte for byte: test vectors and Windows scripts must not change.
+* -text
+*.png binary
+Cargo.lock linguist-generated
+rust/golden/*.json linguist-generated

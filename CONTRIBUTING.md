@@ -1,0 +1,18 @@
+# Contributing
+
+The project has **no licence yet**, so code contributions cannot be accepted at the moment. Reports of problems are welcome.
+
+## Rules
+* **Never send unverified commands to a charger.** A new command needs evidence of the exact bytes, an acknowledgement and a read-back, on hardware you own. Firmware updates and commands that change port power directly are out of scope.
+* A command is sent once. It is never repeated blindly, and an unknown result is shown as unknown.
+* The app never uses Bluetooth in Cloud mode and never switches the connection on its own.
+* **No personal data:** no Bluetooth addresses, account data, Cloud identifiers, Wi-Fi names, logs or recordings. Tests use made-up addresses such as `C0:FF:EE:12:34:56`.
+* **Do not identify anybody:** no real names, places, time zones or times of use in source, tests and pictures. Pictures show the simulator, in UTC.
+* **Nothing that belongs to UGREEN:** no app packages, firmware, extracted files, keys, pictures or wallpapers.
+* Say what a statement is based on: seen on hardware, simulated, or assumed.
+
+## Before you propose a change
+Run the checks in [Build and install](docs/BUILDING.md#checks). Add a test for every change of behaviour. For the interface, look at 100 % and 150 % scaling and the smallest window (920 x 620);
+`rust/tools/Capture-UIReview.ps1` makes pictures of all states without a charger.
+
+Security problems: [SECURITY.md](SECURITY.md), not a public issue.

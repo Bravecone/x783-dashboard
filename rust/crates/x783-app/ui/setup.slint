@@ -1,0 +1,1650 @@
+// Dedicated, lazy-created Setup & Guided Enrollment Window (`SetupWizardWindow`, 660x592).
+// Dropped completely on close so tray-resident memory overhead stays zero (`< 12 MiB` budget).
+//
+// Adaptive 3-path flow:
+//   Step 0: Welcome — Choose UGREEN Cloud (Recommended) vs Local Bluetooth Only (Offline)
+//   Step 1: Cloud Sign-In — Single-entry AuthBroker (skipped automatically if already signed in)
+//   Step 2: Path A — Select an X783 already in your UGREEN account (0 BLE · 0 APK · 0 Wi-Fi)
+//   Step 3: Path B — Local Bluetooth Only (Passive BLE scan + read-only AA 01/AA 06 verify)
+//   Step 4: Path C (1/3) — Find nearby X783 (passive BLE) + automatic Setup Material check
+//   Step 5: Path C (2/3) — Choose charger-seen 2.4 GHz Wi-Fi + explicit confirmation
+//   Step 6: Path C (3/3) — Non-cancellable 4-stage live provisioning progress & recovery
+//   Step 7: Connected & Ready
+
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import {
+    AccountDeviceData,
+    SetupBleDeviceData,
+    SetupWifiNetworkData,
+} from "common.slint";
+
+export component SetupWizardWindow inherits Window {
+    title: root.window-title;
+    preferred-width: 680px;
+    preferred-height: 620px;
+    min-width: 620px;
+    min-height: 556px;
+    background: dark ? #0c0f14 : #eef2f7;
+
+    in property <string> window-title: "Connect or Set Up Charger — UGREEN X783 Dashboard";
+    in property <string> build-version: "v2.0.0-r5.3.5";
+    in property <bool> dark: true;
+
+    // 0=Welcome, 1=CloudSignIn, 2=PathA_CloudList, 3=PathB_LocalBle,
+    // 4=PathC_ScanAndMaterial, 5=PathC_WifiConfirm, 6=PathC_Progress, 7=Done
+    in property <int> step: 0;
+    in property <string> step-kicker: "FIRST-TIME & CHARGER SETUP";
+    in property <string> step-title: "Connect or Set Up Your Charger";
+    in property <string> step-subtitle: "Choose how you want to monitor your UGREEN Nexode Pro 300W (X783).";
+
+    // Step 0: Welcome choice (0=Cloud, 1=Local BLE)
+    in-out property <int> path-choice: 0;
+    in property <bool> pending-journal-exists: false;
+    in property <bool> busy: false;
+    in property <string> status-text: "";
+    in property <string> error-text: "";
+
+    // Step 1: Single-entry Cloud Sign-In
+    in-out property <string> region: "america";
+    in-out property <string> email-input: "";
+    in-out property <string> password-input: "";
+    in property <string> phone-notice: "UGREEN allows one active app sign-in per account. Signing in here may sign out the UGREEN phone app; live Cloud monitoring stays unaffected.";
+
+    // Step 2: Path A — Account X783 inventory
+    in property <[AccountDeviceData]> account-chargers;
+    in-out property <int> selected-account-idx: 0;
+
+    // Step 3 & Step 4: Passive BLE scan results
+    in property <[SetupBleDeviceData]> ble-devices;
+    in-out property <int> selected-ble-idx: 0;
+    in property <bool> ble-scanning: false;
+    in property <bool> local-verified: false;
+    in property <string> local-verify-summary: "";
+
+    // Step 4: Setup Material automatic check + 1-click verified download + manual APK fallback
+    in property <bool> material-ready: false;
+    in property <bool> material-unreadable: false;
+    in property <bool> material-downloading: false;
+    in property <float> material-progress: 0.0; // 0.0..=1.0
+    in property <string> material-headline: "Checking cached setup material...";
+    in property <string> material-detail: "";
+
+    // Step 5: Path C — Wi-Fi & explicit confirmation
+    in property <string> matched-charger-summary: "";
+    in property <[SetupWifiNetworkData]> wifi-networks;
+    in-out property <int> selected-wifi-idx: 0;
+    in-out property <string> wifi-ssid-input: "";
+    in-out property <string> wifi-password-input: "";
+    in-out property <bool> show-wifi-password: false;
+
+    // Step 6: Path C — Live 4-stage progress (0=waiting, 1=active, 2=done, 3=failed/attention)
+    in property <bool> provisioning-locked: false;
+    in property <int> stage-1-state: 0;
+    in property <int> stage-2-state: 0;
+    in property <int> stage-3-state: 0;
+    in property <int> stage-4-state: 0;
+    in property <string> elapsed-text: "0.0 s";
+    in property <string> progress-detail-text: "";
+    in property <bool> can-retry-wifi: false;
+    in property <bool> needs-reconciliation: false;
+    in property <bool> show-physical-reset-hint: false;
+
+    // Step 7: Done
+    in property <string> done-headline: "Charger Connected";
+    in property <string> done-detail: "";
+
+    // Callbacks
+    callback close-setup();
+    callback go-back();
+    callback choose-path-continue(int);
+    callback submit-cloud-sign-in(string, string, string);
+    callback connect-account-charger(int);
+    callback start-new-charger-enrollment();
+    callback rescan-ble();
+    callback select-ble-device(int);
+    callback verify-local-ble();
+    callback finish-local-ble();
+    callback download-setup-material();
+    callback cancel-setup-material-download();
+    callback import-setup-material-apk();
+    callback reset-unreadable-setup-material();
+    callback run-encrypted-survey();
+    callback select-wifi-network(int);
+    callback start-provisioning(string, string);
+    callback retry-choose-wifi();
+    callback verify-setup-status();
+    callback open-dashboard-done();
+    callback finish-to-tray();
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+
+        // ============================================================ HEADER
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: root.step-kicker;
+                        font-size: 9px;
+                        font-weight: 700;
+                        letter-spacing: 0.9px;
+                        color: dark ? #10d98e : #059669;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 16px;
+                        border-radius: 4px;
+                        background: dark ? #162030 : #e2e8f0;
+                        border-width: 1px;
+                        border-color: dark ? #28364d : #cbd5e1;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            Text {
+                                text: root.build-version;
+                                font-size: 8.5px;
+                                font-weight: 700;
+                                color: dark ? #94a3b8 : #475569;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: root.step-title;
+                    font-size: 16.5px;
+                    font-weight: 700;
+                    color: dark ? #f8fafc : #0f172a;
+                }
+                Text {
+                    text: root.step-subtitle;
+                    font-size: 11px;
+                    color: dark ? #94a3b8 : #475569;
+                    wrap: word-wrap;
+                }
+
+                // Subtle step progress pills
+                HorizontalLayout {
+                    padding-top: 4px;
+                    spacing: 5px;
+                    alignment: start;
+                    for dot in [0, 1, 2, 3] : Rectangle {
+                        property <int> progress-idx: step == 0 ? 0 : (step == 1 || step == 3 || step == 4 ? 1 : (step == 2 || step == 5 || step == 6 ? 2 : 3));
+                        width: progress-idx == dot ? 26px : 12px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: progress-idx == dot
+                            ? #10d98e
+                            : progress-idx > dot
+                            ? (dark ? #1f6b56 : #6ee7b7)
+                            : (dark ? #232c3d : #cbd5e1);
+                    }
+                }
+            }
+
+            if !provisioning-locked : Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 6px;
+                background: x-ta.has-hover ? (dark ? #292028 : #fee2e2) : transparent;
+                Text {
+                    text: "×";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: dark ? #94a3b8 : #64748b;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                x-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.password-input = "";
+                        root.wifi-password-input = "";
+                        root.close-setup();
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: dark ? #222b3a : #d5dde8; }
+
+        // ============================================================ BODY
+        Rectangle {
+            vertical-stretch: 1;
+
+            // -------------------------------------------------------- STEP 0: WELCOME
+            if step == 0 : VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                if pending-journal-exists : Rectangle {
+                    border-radius: 9px;
+                    background: dark ? #261e10 : #fffbeb;
+                    border-width: 1px;
+                    border-color: dark ? #92540d : #f59e0b;
+                    HorizontalLayout {
+                        padding: 10px;
+                        alignment: space-between;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: "An earlier charger setup did not finish";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: dark ? #fcd34d : #92400e;
+                            }
+                            Text {
+                                text: "Verify status read-only against UGREEN Cloud before starting a fresh enrollment.";
+                                font-size: 9.5px;
+                                color: dark ? #e2c68d : #78350f;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Rectangle {
+                            height: 26px;
+                            border-radius: 6px;
+                            background: #f59e0b;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px;
+                                Text {
+                                    text: busy ? "Checking..." : "Check Setup Status";
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: #1c1304;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: busy ? default : pointer;
+                                clicked => { if (!root.busy) { root.verify-setup-status(); } }
+                            }
+                        }
+                    }
+                }
+
+                // Option 1: UGREEN Cloud (Recommended)
+                Rectangle {
+                    border-radius: 12px;
+                    background: path-choice == 0
+                        ? (dark ? #122132 : #eff6ff)
+                        : (c0-ta.has-hover ? (dark ? #161d29 : #f8fafc) : (dark ? #141923 : #ffffff));
+                    border-width: path-choice == 0 ? 1.5px : 1px;
+                    border-color: path-choice == 0
+                        ? (dark ? #38bdf8 : #2563eb)
+                        : (dark ? #232b3a : #d5dde8);
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 14px; height: 14px; y: 2px; border-radius: 7px;
+                                    border-width: 2px;
+                                    border-color: path-choice == 0 ? #10d98e : (dark ? #475569 : #94a3b8);
+                                    background: transparent;
+                                    if path-choice == 0 : Rectangle {
+                                        width: 6px; height: 6px; x: 4px; y: 4px; border-radius: 3px;
+                                        background: #10d98e;
+                                    }
+                                }
+                                Text {
+                                    text: "UGREEN Cloud";
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    color: dark ? #f8fafc : #0f172a;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                height: 20px;
+                                border-radius: 10px;
+                                background: dark ? #0e2c24 : #dcfce7;
+                                border-width: 1px;
+                                border-color: dark ? #10d98e : #059669;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px;
+                                    Text {
+                                        text: "Recommended";
+                                        font-size: 9.5px;
+                                        font-weight: 700;
+                                        color: dark ? #10d98e : #047857;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Connect an X783 already in your UGREEN account with one sign-in (no Bluetooth, download, or Wi-Fi entry), or set up a brand-new / factory-reset charger over Bluetooth.";
+                            font-size: 10.5px;
+                            color: dark ? #cbd5e1 : #334155;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "• Works across your network without Bluetooth range limits\n• Keeps overnight Stay Dark and display controls in sync";
+                            font-size: 10px;
+                            color: dark ? #8a99b0 : #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    c0-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.path-choice = 0; }
+                    }
+                }
+
+                // Option 2: Local Bluetooth Only (Offline)
+                Rectangle {
+                    border-radius: 12px;
+                    background: path-choice == 1
+                        ? (dark ? #122132 : #eff6ff)
+                        : (c1-ta.has-hover ? (dark ? #161d29 : #f8fafc) : (dark ? #141923 : #ffffff));
+                    border-width: path-choice == 1 ? 1.5px : 1px;
+                    border-color: path-choice == 1
+                        ? (dark ? #38bdf8 : #2563eb)
+                        : (dark ? #232b3a : #d5dde8);
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 14px; height: 14px; y: 2px; border-radius: 7px;
+                                    border-width: 2px;
+                                    border-color: path-choice == 1 ? #10d98e : (dark ? #475569 : #94a3b8);
+                                    background: transparent;
+                                    if path-choice == 1 : Rectangle {
+                                        width: 6px; height: 6px; x: 4px; y: 4px; border-radius: 3px;
+                                        background: #10d98e;
+                                    }
+                                }
+                                Text {
+                                    text: "Local Bluetooth Only";
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    color: dark ? #f8fafc : #0f172a;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                height: 20px;
+                                border-radius: 10px;
+                                background: dark ? #1a2232 : #f1f5f9;
+                                border-width: 1px;
+                                border-color: dark ? #2d384c : #cbd5e1;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px;
+                                    Text {
+                                        text: "Offline · Zero Internet";
+                                        font-size: 9.5px;
+                                        font-weight: 600;
+                                        color: dark ? #94a3b8 : #475569;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Connect directly to a nearby X783 over Windows Bluetooth LE with no UGREEN account sign-in and zero cloud network access.";
+                            font-size: 10.5px;
+                            color: dark ? #cbd5e1 : #334155;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "• Safe read-only check before monitoring starts (never writes settings)\n• Charger must be powered on nearby and not actively using Cloud";
+                            font-size: 10px;
+                            color: dark ? #8a99b0 : #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    c1-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.path-choice = 1; }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 1: CLOUD SIGN-IN
+            if step == 1 : VerticalLayout {
+                spacing: 11px;
+                alignment: start;
+
+                Rectangle {
+                    border-radius: 12px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "UGREEN Region";
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                color: dark ? #cbd5e1 : #334155;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for reg in [
+                                    { k: "america", l: "Americas" },
+                                    { k: "europe", l: "Europe" },
+                                    { k: "asia", l: "Asia-Pacific" },
+                                    { k: "china", l: "China" },
+                                ] : Rectangle {
+                                    height: 28px;
+                                    border-radius: 6px;
+                                    background: region == reg.k ? (dark ? #163047 : #dbeafe) : (dark ? #0f141e : #f8fafc);
+                                    border-width: 1px;
+                                    border-color: region == reg.k ? (dark ? #38bdf8 : #2563eb) : (dark ? #222b3a : #d5dde8);
+                                    Text {
+                                        text: reg.l;
+                                        font-size: 10.5px;
+                                        font-weight: region == reg.k ? 700 : 500;
+                                        color: region == reg.k ? (dark ? #7dd3fc : #1d4ed8) : (dark ? #94a3b8 : #475569);
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: busy ? default : pointer;
+                                        clicked => { if (!root.busy) { root.region = reg.k; } }
+                                    }
+                                }
+                            }
+                        }
+
+                        LineEdit {
+                            placeholder-text: "UGREEN account email";
+                            enabled: !root.busy;
+                            text <=> root.email-input;
+                        }
+
+                        LineEdit {
+                            placeholder-text: "Password (used once to sign in — never stored)";
+                            input-type: password;
+                            enabled: !root.busy;
+                            text <=> root.password-input;
+                            accepted => {
+                                if (!root.busy) {
+                                    root.submit-cloud-sign-in(root.region, root.email-input, root.password-input);
+                                    root.password-input = "";
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 8px;
+                            background: dark ? #1e1a10 : #fffbeb;
+                            border-width: 1px;
+                            border-color: dark ? #6b4310 : #fcd34d;
+                            HorizontalLayout {
+                                padding: 9px;
+                                Text {
+                                    text: root.phone-notice;
+                                    font-size: 9.5px;
+                                    color: dark ? #fcd34d : #92400e;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "One sign-in establishes both your UGREEN Account session and your Cloud Monitoring Link automatically.";
+                            font-size: 9.5px;
+                            color: dark ? #8a99b0 : #64748b;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 2: PATH A — ACCOUNT CHARGERS
+            if step == 2 : VerticalLayout {
+                spacing: 10px;
+
+                if account-chargers.length == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 22px;
+                        alignment: center;
+                        spacing: 8px;
+                        Text {
+                            text: "No X783 chargers found in your UGREEN account yet";
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            color: dark ? #f8fafc : #0f172a;
+                        }
+                        Text {
+                            text: "Let's locate your nearby Nexode Pro 300W over Bluetooth and guide you through first-time Wi-Fi & Cloud setup.";
+                            font-size: 10.5px;
+                            horizontal-alignment: center;
+                            color: dark ? #94a3b8 : #475569;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if account-chargers.length > 0 : Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 13px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Select your X783 to start live Cloud monitoring right away (zero Bluetooth, zero download, zero Wi-Fi entry):";
+                            font-size: 10.5px;
+                            color: dark ? #cbd5e1 : #334155;
+                            wrap: word-wrap;
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 7px;
+                                alignment: start;
+                                for dev[idx] in root.account-chargers : Rectangle {
+                                    height: 56px;
+                                    border-radius: 9px;
+                                    background: selected-account-idx == idx
+                                        ? (dark ? #122436 : #eff6ff)
+                                        : (dark ? #0f141e : #f8fafc);
+                                    border-width: selected-account-idx == idx ? 1.5px : 1px;
+                                    border-color: selected-account-idx == idx
+                                        ? (dark ? #38bdf8 : #2563eb)
+                                        : (dark ? #1f2736 : #e2e8f0);
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Rectangle {
+                                                width: 8px; height: 8px; y: 24px; border-radius: 4px;
+                                                background: dev.is-online ? #10d98e : #64748b;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: dev.name;
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    color: dark ? #f8fafc : #0f172a;
+                                                }
+                                                Text {
+                                                    text: dev.address + " · " + dev.online-text;
+                                                    font-size: 10px;
+                                                    color: dark ? #8a99b0 : #64748b;
+                                                }
+                                            }
+                                        }
+
+                                        if selected-account-idx == idx : Rectangle {
+                                            height: 22px; y: 17px; border-radius: 11px;
+                                            background: dark ? #0e2c24 : #dcfce7;
+                                            border-width: 1px;
+                                            border-color: dark ? #10d98e : #059669;
+                                            HorizontalLayout {
+                                                padding-left: 9px; padding-right: 9px;
+                                                Text {
+                                                    text: "Selected";
+                                                    font-size: 9.5px;
+                                                    font-weight: 700;
+                                                    color: dark ? #10d98e : #047857;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.selected-account-idx = idx; }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Setting up a brand-new or factory-reset charger instead?";
+                                font-size: 10px;
+                                color: dark ? #8a99b0 : #64748b;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 26px;
+                                border-radius: 6px;
+                                background: dark ? #1a2334 : #f1f5f9;
+                                border-width: 1px;
+                                border-color: dark ? #31415a : #cbd5e1;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    Text {
+                                        text: "Set Up New Charger via Bluetooth...";
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        color: dark ? #7dd3fc : #1d4ed8;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: busy ? default : pointer;
+                                    clicked => { if (!root.busy) { root.start-new-charger-enrollment(); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 3: PATH B — LOCAL BLUETOOTH ONLY
+            if step == 3 : VerticalLayout {
+                spacing: 10px;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 13px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: ble-scanning ? "Listening passively for nearby X783 chargers..." : "Nearby X783 Chargers (Listen-Only Passive Scan)";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: dark ? #e2e8f0 : #1e293b;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 24px;
+                                border-radius: 6px;
+                                background: dark ? #172536 : #f8fafc;
+                                border-width: 1px;
+                                border-color: dark ? #31537a : #93c5fd;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    Text {
+                                        text: ble-scanning ? "Scanning..." : "Rescan";
+                                        font-size: 9.5px;
+                                        font-weight: 600;
+                                        color: dark ? #7dd3fc : #1d4ed8;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: (ble-scanning || busy) ? default : pointer;
+                                    clicked => { if (!root.ble-scanning && !root.busy) { root.rescan-ble(); } }
+                                }
+                            }
+                        }
+
+                        if ble-devices.length == 0 : Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 8px;
+                            background: dark ? #0f141e : #f4f7fb;
+                            border-width: 1px;
+                            border-color: dark ? #1e2636 : #e2e8f0;
+                            VerticalLayout {
+                                alignment: center;
+                                padding: 14px;
+                                spacing: 4px;
+                                Text {
+                                    text: ble-scanning ? "Scanning Bluetooth LE advertisements..." : "No advertising X783 detected yet";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    color: dark ? #cbd5e1 : #334155;
+                                }
+                                Text {
+                                    text: "Make sure your X783 is powered on and within Bluetooth range (chargers actively connected to Cloud do not advertise).";
+                                    font-size: 9.5px;
+                                    horizontal-alignment: center;
+                                    color: dark ? #8a99b0 : #64748b;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if ble-devices.length > 0 : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for dev[idx] in root.ble-devices : Rectangle {
+                                    height: 52px;
+                                    border-radius: 8px;
+                                    background: selected-ble-idx == idx
+                                        ? (dark ? #122436 : #eff6ff)
+                                        : (dark ? #0f141e : #f8fafc);
+                                    border-width: selected-ble-idx == idx ? 1.5px : 1px;
+                                    border-color: selected-ble-idx == idx
+                                        ? (dark ? #38bdf8 : #2563eb)
+                                        : (dark ? #1f2736 : #e2e8f0);
+                                    HorizontalLayout {
+                                        padding-left: 11px; padding-right: 11px;
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text {
+                                                text: dev.name;
+                                                font-size: 11.5px;
+                                                font-weight: 700;
+                                                color: dark ? #f8fafc : #0f172a;
+                                            }
+                                            Text {
+                                                text: dev.address + " · " + dev.detail-text;
+                                                font-size: 9.5px;
+                                                color: dark ? #8a99b0 : #64748b;
+                                            }
+                                        }
+                                        Text {
+                                            text: dev.rssi-text;
+                                            font-size: 10.5px;
+                                            font-weight: 700;
+                                            color: dark ? #10d98e : #059669;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-ble-device(idx); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if local-verified : Rectangle {
+                            border-radius: 8px;
+                            background: dark ? #0d2620 : #ecfdf5;
+                            border-width: 1px;
+                            border-color: dark ? #10d98e : #059669;
+                            VerticalLayout {
+                                padding: 9px;
+                                spacing: 2px;
+                                Text {
+                                    text: "✓ Charger verified and ready for monitoring";
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    color: dark ? #10d98e : #047857;
+                                }
+                                Text {
+                                    text: root.local-verify-summary;
+                                    font-size: 9.5px;
+                                    color: dark ? #a7f3d0 : #065f46;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 4: PATH C (1/3) — BLE SCAN + SETUP MATERIAL
+            if step == 4 : VerticalLayout {
+                spacing: 9px;
+
+                // Card A: Automatic Setup Material Verification (Cache -> 1-click Download -> Manual APK Fallback)
+                Rectangle {
+                    border-radius: 11px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: material-ready
+                        ? (dark ? #195443 : #86efac)
+                        : material-unreadable
+                        ? (dark ? #7f1d2d : #fda4af)
+                        : (dark ? #2c4a6b : #93c5fd);
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 7px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: "BLUETOOTH SETUP COMPONENT";
+                                    font-size: 8.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                    color: dark ? #7c8ca3 : #64748b;
+                                }
+                                Text {
+                                    text: root.material-headline;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: material-ready
+                                        ? (dark ? #10d98e : #047857)
+                                        : material-unreadable
+                                        ? (dark ? #fda4af : #be123c)
+                                        : (dark ? #f8fafc : #0f172a);
+                                }
+                                if material-detail != "" : Text {
+                                    text: root.material-detail;
+                                    font-size: 9.5px;
+                                    color: dark ? #94a3b8 : #475569;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            if material-ready : Rectangle {
+                                height: 24px;
+                                border-radius: 6px;
+                                background: dark ? #172130 : #f8fafc;
+                                border-width: 1px;
+                                border-color: dark ? #2a374d : #cbd5e1;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px;
+                                    Text {
+                                        text: "Import APK...";
+                                        font-size: 9.5px;
+                                        font-weight: 600;
+                                        color: dark ? #94a3b8 : #475569;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.import-setup-material-apk(); }
+                                }
+                            }
+                        }
+
+                        if material-downloading : VerticalLayout {
+                            spacing: 4px;
+                            Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: dark ? #1e2636 : #e2e8f0;
+                                Rectangle {
+                                    x: 0; y: 0;
+                                    height: parent.height;
+                                    width: max(8px, parent.width * clamp(root.material-progress, 0.05, 1.0));
+                                    border-radius: 3px;
+                                    background: #38bdf8;
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                Rectangle {
+                                    height: 22px; border-radius: 5px;
+                                    background: dark ? #28141a : #fff1f2;
+                                    border-width: 1px; border-color: dark ? #7f1d2d : #fda4af;
+                                    HorizontalLayout {
+                                        padding-left: 8px; padding-right: 8px;
+                                        Text { text: "Cancel Download"; font-size: 9.5px; font-weight: 600; color: dark ? #fda4af : #be123c; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.cancel-setup-material-download(); } }
+                                }
+                            }
+                        }
+
+                        if !material-ready && !material-downloading : HorizontalLayout {
+                            alignment: start;
+                            spacing: 7px;
+
+                            Rectangle {
+                                height: 27px;
+                                border-radius: 6px;
+                                background: #10d98e;
+                                HorizontalLayout {
+                                    padding-left: 11px; padding-right: 11px;
+                                    Text {
+                                        text: "Download & Verify Automatically (~80 MB)";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: #052017;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.download-setup-material(); }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 27px;
+                                border-radius: 6px;
+                                background: dark ? #1b2333 : #f1f5f9;
+                                border-width: 1px;
+                                border-color: dark ? #334155 : #cbd5e1;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    Text {
+                                        text: "Import APK File...";
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        color: dark ? #cbd5e1 : #334155;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.import-setup-material-apk(); }
+                                }
+                            }
+
+                            if material-unreadable : Rectangle {
+                                height: 27px;
+                                border-radius: 6px;
+                                background: dark ? #2d141b : #ffe4e6;
+                                border-width: 1px;
+                                border-color: dark ? #7f1d2d : #fda4af;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px;
+                                    Text { text: "Reset Cache"; font-size: 10px; font-weight: 600; color: dark ? #fda4af : #be123c; vertical-alignment: center; }
+                                }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.reset-unreadable-setup-material(); } }
+                            }
+                        }
+                    }
+                }
+
+                // Card B: Nearby X783 BLE Discovery
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 11px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 7px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: ble-scanning ? "Listening passively for nearby X783 chargers..." : "Select Your Nearby X783 Charger";
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: dark ? #f1f5f9 : #0f172a;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 24px; border-radius: 6px;
+                                background: dark ? #172536 : #f8fafc;
+                                border-width: 1px; border-color: dark ? #31537a : #93c5fd;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px;
+                                    Text { text: ble-scanning ? "Scanning..." : "Rescan"; font-size: 9.5px; font-weight: 600; color: dark ? #7dd3fc : #1d4ed8; vertical-alignment: center; }
+                                }
+                                TouchArea {
+                                    mouse-cursor: (ble-scanning || busy) ? default : pointer;
+                                    clicked => { if (!root.ble-scanning && !root.busy) { root.rescan-ble(); } }
+                                }
+                            }
+                        }
+
+                        if ble-devices.length == 0 : Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 8px;
+                            background: dark ? #0f141e : #f4f7fb;
+                            border-width: 1px;
+                            border-color: dark ? #1e2636 : #e2e8f0;
+                            VerticalLayout {
+                                alignment: center;
+                                padding: 12px;
+                                spacing: 4px;
+                                Text {
+                                    text: ble-scanning ? "Scanning Bluetooth LE advertisements..." : "No unprovisioned X783 advertising nearby";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    color: dark ? #cbd5e1 : #334155;
+                                }
+                                Text {
+                                    text: "Place your X783 within Bluetooth range and ensure it is powered on and ready for pairing.";
+                                    font-size: 9.5px;
+                                    horizontal-alignment: center;
+                                    color: dark ? #8a99b0 : #64748b;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if ble-devices.length > 0 : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for dev[idx] in root.ble-devices : Rectangle {
+                                    height: 48px;
+                                    border-radius: 8px;
+                                    background: selected-ble-idx == idx ? (dark ? #122436 : #eff6ff) : (dark ? #0f141e : #f8fafc);
+                                    border-width: selected-ble-idx == idx ? 1.5px : 1px;
+                                    border-color: selected-ble-idx == idx ? (dark ? #38bdf8 : #2563eb) : (dark ? #1f2736 : #e2e8f0);
+                                    HorizontalLayout {
+                                        padding-left: 11px; padding-right: 11px;
+                                        alignment: space-between;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 1px;
+                                            Text { text: dev.name; font-size: 11px; font-weight: 700; color: dark ? #f8fafc : #0f172a; }
+                                            Text { text: dev.address + " · " + dev.detail-text; font-size: 9.5px; color: dark ? #8a99b0 : #64748b; }
+                                        }
+                                        Text { text: dev.rssi-text; font-size: 10px; font-weight: 700; color: dark ? #10d98e : #059669; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.select-ble-device(idx); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 5: PATH C (2/3) — WI-FI & EXPLICIT CONFIRMATION
+            if step == 5 : VerticalLayout {
+                spacing: 9px;
+
+                // Matched Charger Summary
+                Rectangle {
+                    border-radius: 9px;
+                    background: dark ? #101d2b : #f0f9ff;
+                    border-width: 1px;
+                    border-color: dark ? #234361 : #bae6fd;
+                    HorizontalLayout {
+                        padding: 9px;
+                        Text {
+                            text: root.matched-charger-summary;
+                            font-size: 10px;
+                            font-weight: 600;
+                            color: dark ? #7dd3fc : #0369a1;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // 2.4 GHz Wi-Fi Networks seen by charger + credentials
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 11px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 7px;
+
+                        Text {
+                            text: "2.4 GHz Wi-Fi Networks Seen by This Charger";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: dark ? #f1f5f9 : #0f172a;
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            min-height: 92px;
+                            VerticalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                for net[idx] in root.wifi-networks : Rectangle {
+                                    height: 32px;
+                                    border-radius: 6px;
+                                    background: selected-wifi-idx == idx ? (dark ? #122436 : #eff6ff) : (dark ? #0f141e : #f8fafc);
+                                    border-width: 1px;
+                                    border-color: selected-wifi-idx == idx ? (dark ? #38bdf8 : #2563eb) : (dark ? #1f2736 : #e2e8f0);
+                                    HorizontalLayout {
+                                        padding-left: 9px; padding-right: 9px;
+                                        alignment: space-between;
+                                        Text { text: net.ssid; font-size: 10.5px; font-weight: 600; color: dark ? #f1f5f9 : #0f172a; vertical-alignment: center; }
+                                        Text { text: net.security-text + " · " + net.signal-text; font-size: 9.5px; color: dark ? #8a99b0 : #64748b; vertical-alignment: center; }
+                                    }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.select-wifi-network(idx); } }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "2.4 GHz Wi-Fi network name (SSID)";
+                                enabled: !root.busy;
+                                text <=> root.wifi-ssid-input;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "Wi-Fi password (sent encrypted to this charger only; never saved)";
+                                input-type: show-wifi-password ? text : password;
+                                enabled: !root.busy;
+                                text <=> root.wifi-password-input;
+                            }
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 6px;
+                                background: dark ? #1b2333 : #f1f5f9;
+                                border-width: 1px;
+                                border-color: dark ? #334155 : #cbd5e1;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 9px;
+                                    Text {
+                                        text: show-wifi-password ? "Hide" : "Show";
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        color: dark ? #cbd5e1 : #334155;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.show-wifi-password = !root.show-wifi-password; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Explicit User Confirmation Box
+                Rectangle {
+                    border-radius: 10px;
+                    background: dark ? #121b26 : #f8fafc;
+                    border-width: 1px;
+                    border-color: dark ? #27374d : #cbd5e1;
+                    VerticalLayout {
+                        padding: 11px;
+                        spacing: 4px;
+                        Text {
+                            text: "WHAT HAPPENS WHEN YOU CLICK \"SET UP CHARGER\"";
+                            font-size: 8.5px;
+                            font-weight: 700;
+                            letter-spacing: 0.7px;
+                            color: dark ? #10d98e : #047857;
+                        }
+                        Text {
+                            text: "1. Links this charger to your UGREEN account\n2. Sends your Wi-Fi credentials over an encrypted Bluetooth link\n3. Installs the Cloud license and confirms live readings (~45–60 s)";
+                            font-size: 10px;
+                            color: dark ? #cbd5e1 : #334155;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 6: PATH C (3/3) — 4-STAGE LIVE PROGRESS
+            if step == 6 : VerticalLayout {
+                spacing: 11px;
+                alignment: start;
+
+                Rectangle {
+                    border-radius: 12px;
+                    background: dark ? #141923 : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #232b3a : #d5dde8;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: provisioning-locked ? "Setting up your charger — keep it powered and nearby" : "Provisioning status";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: dark ? #f8fafc : #0f172a;
+                            }
+                            Text {
+                                text: root.elapsed-text;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: dark ? #38bdf8 : #0369a1;
+                            }
+                        }
+
+                        for st in [
+                            { num: "1", label: "Register charger in UGREEN account", s: root.stage-1-state },
+                            { num: "2", label: "Send encrypted Wi-Fi & join your network", s: root.stage-2-state },
+                            { num: "3", label: "Install Cloud license on charger", s: root.stage-3-state },
+                            { num: "4", label: "Confirm live UGREEN Cloud telemetry", s: root.stage-4-state },
+                        ] : Rectangle {
+                            height: 44px;
+                            border-radius: 8px;
+                            background: st.s == 1
+                                ? (dark ? #122436 : #eff6ff)
+                                : st.s == 2
+                                ? (dark ? #0e241f : #ecfdf5)
+                                : st.s == 3
+                                ? (dark ? #2a141b : #fff1f2)
+                                : (dark ? #0f141e : #f8fafc);
+                            border-width: 1px;
+                            border-color: st.s == 1
+                                ? (dark ? #38bdf8 : #2563eb)
+                                : st.s == 2
+                                ? (dark ? #10d98e : #059669)
+                                : st.s == 3
+                                ? (dark ? #f43f5e : #e11d48)
+                                : (dark ? #1f2736 : #e2e8f0);
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: st.s == 2 ? "✓" : (st.s == 1 ? "●" : (st.s == 3 ? "!" : st.num));
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        width: 16px;
+                                        horizontal-alignment: center;
+                                        color: st.s == 2
+                                            ? #10d98e
+                                            : st.s == 1
+                                            ? #38bdf8
+                                            : st.s == 3
+                                            ? #f43f5e
+                                            : (dark ? #64748b : #94a3b8);
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: st.label;
+                                        font-size: 11px;
+                                        font-weight: st.s == 1 || st.s == 2 ? 700 : 500;
+                                        color: dark ? #f1f5f9 : #0f172a;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Text {
+                                    text: st.s == 2 ? "Done" : (st.s == 1 ? "In progress..." : (st.s == 3 ? "Needs attention" : "Waiting"));
+                                    font-size: 9.5px;
+                                    font-weight: 600;
+                                    color: st.s == 2
+                                        ? (dark ? #10d98e : #047857)
+                                        : st.s == 1
+                                        ? (dark ? #7dd3fc : #1d4ed8)
+                                        : st.s == 3
+                                        ? (dark ? #fda4af : #be123c)
+                                        : (dark ? #64748b : #94a3b8);
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if progress-detail-text != "" : Text {
+                            text: root.progress-detail-text;
+                            font-size: 10px;
+                            color: dark ? #94a3b8 : #475569;
+                            wrap: word-wrap;
+                        }
+
+                        if show-physical-reset-hint : Rectangle {
+                            border-radius: 8px;
+                            background: dark ? #1e1a10 : #fffbeb;
+                            border-width: 1px;
+                            border-color: dark ? #92540d : #f59e0b;
+                            VerticalLayout {
+                                padding: 9px;
+                                spacing: 2px;
+                                Text {
+                                    text: "Evidence-Based Recovery Guidance";
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    color: dark ? #fcd34d : #92400e;
+                                }
+                                Text {
+                                    text: "Verify status read-only against UGREEN Cloud first. Only if the charger is confirmed absent or half-configured, perform a reset from the charger's physical menu before starting a new attempt.";
+                                    font-size: 9.5px;
+                                    color: dark ? #e2c68d : #78350f;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------------- STEP 7: COMPLETE
+            if step == 7 : VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                Rectangle {
+                    border-radius: 14px;
+                    background: dark ? #0e241f : #ecfdf5;
+                    border-width: 1.5px;
+                    border-color: dark ? #10d98e : #059669;
+
+                    VerticalLayout {
+                        padding: 24px;
+                        spacing: 8px;
+                        alignment: center;
+
+                        Text {
+                            text: "✓  " + root.done-headline;
+                            font-size: 17px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            color: dark ? #10d98e : #047857;
+                        }
+                        Text {
+                            text: root.done-detail;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            color: dark ? #d1fae5 : #065f46;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================ STATUS / ERROR BANNER
+        if status-text != "" && error-text == "" : Text {
+            text: root.status-text;
+            font-size: 10px;
+            font-weight: 600;
+            color: dark ? #7dd3fc : #0369a1;
+            wrap: word-wrap;
+        }
+
+        if error-text != "" : Rectangle {
+            border-radius: 8px;
+            background: dark ? #2a141b : #fff1f2;
+            border-width: 1px;
+            border-color: dark ? #9f1239 : #fda4af;
+            HorizontalLayout {
+                padding: 8px;
+                Text {
+                    text: root.error-text;
+                    font-size: 10px;
+                    font-weight: 600;
+                    color: dark ? #fda4af : #be123c;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: dark ? #222b3a : #d5dde8; }
+
+        // ============================================================ FOOTER BUTTONS
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+
+            // Left button (Cancel / Back)
+            HorizontalLayout {
+                spacing: 7px;
+
+                if step == 0 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: dark ? #1b2333 : #f1f5f9;
+                    border-width: 1px; border-color: dark ? #334155 : #cbd5e1;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px;
+                        Text { text: "Cancel"; font-size: 10.5px; font-weight: 600; color: dark ? #cbd5e1 : #334155; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.close-setup(); } }
+                }
+
+                if (step >= 1 && step <= 5) && !busy : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: dark ? #1b2333 : #f1f5f9;
+                    border-width: 1px; border-color: dark ? #334155 : #cbd5e1;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px;
+                        Text { text: "← Back"; font-size: 10.5px; font-weight: 600; color: dark ? #cbd5e1 : #334155; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.go-back(); } }
+                }
+
+                if step == 6 && !provisioning-locked : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: dark ? #1b2333 : #f1f5f9;
+                    border-width: 1px; border-color: dark ? #334155 : #cbd5e1;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px;
+                        Text { text: "Close"; font-size: 10.5px; font-weight: 600; color: dark ? #cbd5e1 : #334155; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.close-setup(); } }
+                }
+
+                if step == 6 && provisioning-locked : Text {
+                    text: "Setup is committed and running to completion — please keep this window open.";
+                    font-size: 9.5px;
+                    color: dark ? #8a99b0 : #64748b;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Right primary action button(s)
+            HorizontalLayout {
+                spacing: 8px;
+
+                if step == 0 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: busy ? (dark ? #1c3a32 : #a7f3d0) : #10d98e;
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text { text: busy ? "Checking..." : "Continue →"; font-size: 11px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        mouse-cursor: busy ? default : pointer;
+                        clicked => { if (!root.busy) { root.choose-path-continue(root.path-choice); } }
+                    }
+                }
+
+                if step == 1 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: busy ? (dark ? #1c3a32 : #a7f3d0) : #10d98e;
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text { text: busy ? "Signing In..." : "Sign In & Continue →"; font-size: 11px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        mouse-cursor: busy ? default : pointer;
+                        clicked => {
+                            if (!root.busy) {
+                                root.submit-cloud-sign-in(root.region, root.email-input, root.password-input);
+                                root.password-input = "";
+                            }
+                        }
+                    }
+                }
+
+                if step == 2 && account-chargers.length > 0 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: busy ? (dark ? #1c3a32 : #a7f3d0) : #10d98e;
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text { text: busy ? "Connecting..." : "Connect via Cloud"; font-size: 11px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        mouse-cursor: busy ? default : pointer;
+                        clicked => { if (!root.busy) { root.connect-account-charger(root.selected-account-idx); } }
+                    }
+                }
+
+                if step == 2 && account-chargers.length == 0 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: #10d98e;
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text { text: "Find Nearby Charger over Bluetooth →"; font-size: 11px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.start-new-charger-enrollment(); }
+                    }
+                }
+
+                if step == 3 && !local-verified : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: (ble-devices.length > 0 && !busy) ? #10d98e : (dark ? #1e2636 : #cbd5e1);
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text {
+                            text: busy ? "Verifying (Read-Only)..." : "Verify Selected Charger";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: (ble-devices.length > 0 && !busy) ? #052017 : (dark ? #64748b : #94a3b8);
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: (ble-devices.length > 0 && !busy) ? pointer : default;
+                        clicked => { if (root.ble-devices.length > 0 && !root.busy) { root.verify-local-ble(); } }
+                    }
+                }
+
+                if step == 3 && local-verified : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: #10d98e;
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text { text: "Start Bluetooth Monitoring"; font-size: 11px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.finish-local-ble(); } }
+                }
+
+                if step == 4 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: (ble-devices.length > 0 && material-ready && !busy) ? #10d98e : (dark ? #1e2636 : #cbd5e1);
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text {
+                            text: busy ? "Reading Charger Wi-Fi..." : "Scan Charger's Wi-Fi →";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: (ble-devices.length > 0 && material-ready && !busy) ? #052017 : (dark ? #64748b : #94a3b8);
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: (ble-devices.length > 0 && material-ready && !busy) ? pointer : default;
+                        clicked => {
+                            if (root.ble-devices.length > 0 && root.material-ready && !root.busy) {
+                                root.run-encrypted-survey();
+                            }
+                        }
+                    }
+                }
+
+                if step == 5 : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: (!busy && wifi-ssid-input != "") ? #10d98e : (dark ? #1e2636 : #cbd5e1);
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px;
+                        Text {
+                            text: busy ? "Preparing..." : "Set Up Charger";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: (!busy && wifi-ssid-input != "") ? #052017 : (dark ? #64748b : #94a3b8);
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: (!busy && wifi-ssid-input != "") ? pointer : default;
+                        clicked => {
+                            if (!root.busy && root.wifi-ssid-input != "") {
+                                root.start-provisioning(root.wifi-ssid-input, root.wifi-password-input);
+                                root.wifi-password-input = "";
+                            }
+                        }
+                    }
+                }
+
+                if step == 6 && !provisioning-locked && can-retry-wifi : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: #10d98e;
+                    HorizontalLayout {
+                        padding-left: 15px; padding-right: 15px;
+                        Text { text: "Choose Another Wi-Fi"; font-size: 10.5px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.retry-choose-wifi(); } }
+                }
+
+                if step == 6 && !provisioning-locked && needs-reconciliation : Rectangle {
+                    height: 32px; border-radius: 7px;
+                    background: #f59e0b;
+                    HorizontalLayout {
+                        padding-left: 15px; padding-right: 15px;
+                        Text { text: busy ? "Checking..." : "Verify Setup Status (Read-Only)"; font-size: 10.5px; font-weight: 700; color: #1c1304; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: busy ? default : pointer; clicked => { if (!root.busy) { root.verify-setup-status(); } } }
+                }
+
+                if step == 7 : HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        height: 32px; border-radius: 7px;
+                        background: dark ? #1b2333 : #f1f5f9;
+                        border-width: 1px; border-color: dark ? #334155 : #cbd5e1;
+                        HorizontalLayout {
+                            padding-left: 14px; padding-right: 14px;
+                            Text { text: "Done (Tray)"; font-size: 10.5px; font-weight: 600; color: dark ? #cbd5e1 : #334155; vertical-alignment: center; }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.finish-to-tray(); } }
+                    }
+                    Rectangle {
+                        height: 32px; border-radius: 7px;
+                        background: #10d98e;
+                        HorizontalLayout {
+                            padding-left: 16px; padding-right: 16px;
+                            Text { text: "Open Full Dashboard"; font-size: 11px; font-weight: 700; color: #052017; vertical-alignment: center; }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-dashboard-done(); } }
+                    }
+                }
+            }
+        }
+    }
+}

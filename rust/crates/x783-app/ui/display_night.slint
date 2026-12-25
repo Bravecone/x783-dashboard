@@ -1,0 +1,1179 @@
+// Display & Night workspace: Display, Schedule, Night and Wallpapers beside a preview of the charger's screen.
+// `DisplayNight` is filled by src/state/display_studio.rs, and only while the page is open. What the charger
+// reported, what is saved on this PC and what is only planned or expected come as separate values.
+import { LineEdit, TimePickerPopup } from "std-widgets.slint";
+import { ChargerDisplayData, ChargerDisplayPreview, FieldLabel, KeyTarget, MiniSwitch, ThemePaletteData } from "common.slint";
+import { Card, Choices, Glyph, LinkText, PushButton, ScrollMark, SectionButton, Select, SettingSwitch } from "studio_parts.slint";
+
+/// What became of a change, or something to know about a control. Empty = nothing to say.
+/// 0 information, 1 under way, 2 confirmed, 3 not applied, 4 attention
+export struct OutcomeData { kind: int, text: string }
+/// One line of what is going to happen.
+export struct PlannedData { title: string, detail: string, night: bool, done: bool }
+export struct EntryData {
+    time: string,
+    level: int,
+    minute: int, // -1 = not a time
+    mark: int, // 1 = current, 2 = next
+    problem: bool,
+}
+/// Part of the day with one level. Fractions of the day.
+export struct StepData { from: float, to: float, level: int, before: int }
+export struct SpanData { from: float, to: float }
+export struct NamedData { name: string, value: string }
+export struct WallpaperData {
+    id: string,
+    name: string,
+    picture: image,
+    has-picture: bool,
+    state: int, // 0 = on the charger, 1 = active, 2 = last known as active, 3 = asked for, 4 = not on the charger
+}
+
+export global DisplayNight {
+    /// 0 Display, 1 Schedule, 2 Night, 3 Wallpapers
+    in-out property <int> section: 0;
+    in-out property <bool> details;
+    in-out property <bool> last-night;
+
+    // ---- Controls of the charger
+    in property <bool> ready: true;
+    in property <string> blocked;
+    // ---- What the charger reported
+    in property <bool> current;
+    in property <string> now-label;
+    in property <OutcomeData> report;
+    in property <string> brightness-fact: "—";
+    in property <string> timeout-fact: "—";
+    in property <string> clock-fact: "—";
+    in property <string> night-values;
+    in property <[NamedData]> evidence;
+    in property <[NamedData]> planned-evidence;
+    // ---- Display
+    in property <int> brightness: -1;
+    in property <string> brightness-state;
+    in property <int> brightness-tone; // 0 = quiet, 1 = accent, 2 = by hand
+    in property <string> brightness-note;
+    in property <OutcomeData> brightness-result;
+    in property <bool> can-resume;
+    in property <bool> can-keep;
+    in property <int> timeout: -1;
+    in property <string> timeout-note;
+    in property <OutcomeData> timeout-result;
+    in property <bool> clock-on;
+    in property <int> clock-format: -1;
+    in property <int> clock-position: -1;
+    in property <OutcomeData> clock-result;
+    in property <string> sync-text;
+    in property <OutcomeData> sync-result;
+    // ---- What comes next
+    in property <[PlannedData]> coming;
+    in property <string> coming-note;
+    // ---- Schedule
+    in property <bool> schedule-on;
+    in property <[EntryData]> entries;
+    in property <[StepData]> steps;
+    in property <[SpanData]> nights;
+    in property <int> night-level: -1;
+    in property <SpanData> held;
+    in property <int> held-level: -1;
+    in property <float> now-at;
+    in property <string> now-text;
+    in property <string> night-legend;
+    in property <string> schedule-text;
+    in property <int> most-entries: 12;
+    in property <bool> unsaved;
+    in property <string> problem;
+    in property <string> saved-text;
+    in property <string> zone;
+    in property <[string]> zones;
+    in-out property <bool> zone-open;
+    in-out property <string> zone-query;
+    // ---- Night
+    in property <int> night-choice;
+    in property <string> clock-choice: "Dim clock";
+    in property <string> night-start;
+    in property <string> night-end;
+    in property <int> window-problem: -1;
+    in property <string> window-problem-text;
+    in property <string> night-note;
+    in property <bool> dim-on;
+    in property <int> dim-level: 20;
+    in property <string> window-length;
+    in property <int> policy;
+    in property <int> interval: 1;
+    in property <string> sample-estimate;
+    in property <string> dark-estimate;
+    in property <string> readings-note;
+    in property <[PlannedData]> tonight;
+    in property <string> tonight-state;
+    in property <string> tonight-note;
+    in property <bool> night-held;
+    in property <string> night-held-text;
+    in property <bool> summary-known;
+    in property <string> summary-title;
+    in property <string> summary-text;
+    in property <[NamedData]> summary-facts;
+    in property <[NamedData]> summary-events;
+    // ---- Wallpapers
+    in property <[WallpaperData]> built-in;
+    in property <[WallpaperData]> custom;
+    in property <WallpaperData> active;
+    in property <string> active-origin;
+    in property <string> built-in-count;
+    in property <string> slot-text;
+    in property <string> upload-note;
+    in property <bool> can-choose;
+    in property <OutcomeData> wallpaper-result;
+    in-out property <string> renaming;
+    /// Widths in which the pictures are shown, so that they are scaled once and well
+    in-out property <length> tile-w: 200px;
+    in-out property <length> active-w: 340px;
+    in-out property <int> focus-choose;
+
+    callback refresh();
+    callback set-clock-format(int);
+    callback keep-override();
+    callback edit-time(int, string);
+    callback edit-level(int, int);
+    callback move-entry(int, int, int);
+    callback drop-entry();
+    callback add-entry();
+    callback remove-entry(int);
+    callback save-schedule();
+    callback discard-schedule();
+    callback search-zone(string);
+    callback choose-zone(string);
+    callback set-night-choice(int);
+    callback set-window(string, string);
+    callback toggle-dim();
+    callback set-dim-level(int);
+    callback rename(string, string);
+    /// The time so many minutes later, or the text itself if it is not a time.
+    pure callback shift-time(string, int) -> string;
+    pure callback minutes(string) -> int;
+}
+
+global Tone {
+    pure public function of(kind: int, dark: bool, quiet: color) -> color {
+        return kind == 0 ? quiet : kind == 1 ? (dark ? #7dd3fc : #0369a1) : kind == 2 ? (dark ? #6ee7b7 : #047857)
+            : kind == 3 ? (dark ? #fda4af : #be123c) : (dark ? #fcd34d : #92400e);
+    }
+    pure public function night-area(dark: bool) -> color { return dark ? #6a5cf0.with-alpha(0.22) : #5b53c4.with-alpha(0.15); }
+    pure public function night(dark: bool) -> color { return dark ? #a5a0f5 : #5b53c4; }
+}
+
+/// A line with a sign: the result of a change stands in the card of its control.
+component Outcome inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <OutcomeData> data;
+    in property <bool> sign: true;
+    property <color> ink: Tone.of(data.kind, dark, pal.quiet);
+    spacing: 7px;
+    vertical-stretch: 0;
+    accessible-role: AccessibleRole.text;
+    accessible-label: data.text;
+    if root.sign : VerticalLayout {
+        alignment: start; padding-top: 1px;
+        Glyph {
+            width: 14px; height: 14px; ink: root.ink;
+            glyph: data.kind == 0 ? 12 : data.kind == 1 ? 16 : data.kind == 2 ? 13 : data.kind == 3 ? 14 : 15;
+        }
+    }
+    Text {
+        horizontal-stretch: 1; min-width: 0px;
+        // Announced once, by the line itself
+        accessible-role: AccessibleRole.none;
+        text: data.text; font-size: 11.5px; color: root.ink; wrap: word-wrap; vertical-alignment: center;
+    }
+    @children
+}
+
+component Rule inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    height: 1px; background: pal.rule; vertical-stretch: 0;
+}
+
+/// Its cards fill the height where little is left over, and scroll where it is too low.
+component Column inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    flick := Flickable {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        content-width: self.width; content-height: max(self.height, col.height);
+        col := VerticalLayout {
+            y: 0px; width: parent.width;
+            property <length> wanted: self.preferred-height;
+            height: self.wanted < root.height && root.height - self.wanted < 190px ? root.height : self.wanted;
+            spacing: 11px;
+            @children
+        }
+    }
+    ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: flick.height; total: flick.content-height; offset: flick.content-y; }
+}
+
+component Fact inherits VerticalLayout {
+    in property <ThemePaletteData> pal;
+    in property <string> name;
+    in property <string> value;
+    spacing: 3px; horizontal-stretch: 1; min-width: 0px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.name + ": " + root.value;
+    Text { accessible-role: AccessibleRole.none; text: root.name; font-size: 11px; color: pal.quiet; }
+    Text { accessible-role: AccessibleRole.none; text: root.value; font-size: 14.5px; font-weight: 600; color: pal.ink; overflow: elide; }
+}
+
+/// The screen as the settings would show it, and those settings. The same on all four workspaces.
+component ScreenCard inherits Card {
+    in property <bool> dark;
+    in property <ChargerDisplayData> display;
+    title: "Charger display";
+    state: DisplayNight.now-label;
+    state-ink: DisplayNight.current ? root.pal.accent : Tone.of(4, dark, root.pal.quiet);
+    ChargerDisplayPreview { pal: root.pal; display: root.display; show-caption: false; }
+    HorizontalLayout {
+        spacing: 8px;
+        Outcome { horizontal-stretch: 1; pal: root.pal; dark: root.dark; data: DisplayNight.report; }
+        VerticalLayout {
+            alignment: start;
+            LinkText {
+                pal: root.pal; text: DisplayNight.details ? "Close" : "Details";
+                label: DisplayNight.details ? "Close the technical details" : "Technical details of the display settings";
+                clicked => { DisplayNight.details = !DisplayNight.details; }
+            }
+        }
+    }
+    Rule { pal: root.pal; }
+    HorizontalLayout {
+        spacing: 12px;
+        Fact { pal: root.pal; name: "Brightness"; value: DisplayNight.brightness-fact; }
+        Rectangle { width: 1px; background: root.pal.rule; }
+        Fact { pal: root.pal; name: "Timeout"; value: DisplayNight.timeout-fact; }
+        Rectangle { width: 1px; background: root.pal.rule; }
+        Fact { pal: root.pal; name: "Clock"; value: DisplayNight.clock-fact; }
+    }
+    if DisplayNight.night-values != "" : Outcome {
+        pal: root.pal; dark: root.dark; data: { kind: 0, text: DisplayNight.night-values };
+    }
+}
+
+component PlannedList inherits VerticalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <[PlannedData]> rows;
+    vertical-stretch: 0;
+    for row[i] in rows : HorizontalLayout {
+        spacing: 11px;
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: row.title + ". " + row.detail;
+        Rectangle {
+            width: 10px;
+            if i < root.rows.length - 1 : Rectangle { x: 4px; y: 15px; width: 1.5px; height: parent.height - 13px; background: pal.rule; }
+            Rectangle {
+                x: 0.5px; y: 4px; width: 9px; height: 9px; border-radius: 4.5px;
+                property <color> ink: row.night ? Tone.night(root.dark) : pal.accent;
+                background: row.done ? transparent : self.ink;
+                border-width: 1.6px; border-color: self.ink;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 2px; padding-bottom: i < root.rows.length - 1 ? 13px : 0px;
+            Text { accessible-role: AccessibleRole.none; text: row.title; font-size: 12.5px; font-weight: 600; color: pal.ink; wrap: word-wrap; }
+            if row.detail != "" : Text { accessible-role: AccessibleRole.none; text: row.detail; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        }
+    }
+}
+
+component PlannedCard inherits Card {
+    in property <bool> dark;
+    in property <[PlannedData]> rows;
+    in property <string> status;
+    in property <string> footer;
+    fill: true;
+    vertical-stretch: 1;
+    if root.status != "" : Outcome { pal: root.pal; dark: root.dark; data: { kind: 0, text: root.status }; }
+    if root.rows.length > 0 : PlannedList { pal: root.pal; dark: root.dark; rows: root.rows; }
+    if root.rows.length > 0 : Rule { pal: root.pal; }
+    Outcome { pal: root.pal; dark: root.dark; data: { kind: 0, text: root.footer }; }
+}
+
+component FactList inherits VerticalLayout {
+    in property <ThemePaletteData> pal;
+    in property <[NamedData]> rows;
+    in property <length> name-w: 104px;
+    spacing: 6px; vertical-stretch: 0;
+    for row in rows : HorizontalLayout {
+        spacing: 9px;
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: row.name + ": " + row.value;
+        Text { accessible-role: AccessibleRole.none; width: root.name-w; text: row.name; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        Text { accessible-role: AccessibleRole.none; horizontal-stretch: 1; min-width: 0px; text: row.value; font-size: 11px; color: pal.ink; wrap: word-wrap; }
+    }
+}
+
+/// Hours and minutes: typed, stepped with the arrow keys, or picked.
+component TimeField inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <string> time;
+    in property <string> label;
+    in property <bool> problem;
+    callback entered(string);
+    callback pick();
+    width: 94px; height: 30px; border-radius: 7px;
+    background: pal.glass;
+    border-width: input.has-focus ? 1.5px : 1px;
+    border-color: problem ? Tone.of(3, dark, pal.quiet) : input.has-focus ? pal.accent : pal.rule;
+    function commit() { if (input.text != root.time) { root.entered(input.text); } }
+    TouchArea { width: 62px; x: 0px; mouse-cursor: text; clicked => { input.focus(); } }
+    input := TextInput {
+        // Follows the value, but never while someone is typing in it
+        property <string> given: root.time;
+        x: 11px; width: 48px; height: parent.height;
+        vertical-alignment: center; font-size: 12.5px; color: pal.ink; single-line: true;
+        selection-background-color: pal.accent; selection-foreground-color: pal.surface;
+        accessible-label: root.label;
+        init => { self.text = self.given; }
+        changed given => { if (!self.has-focus || self.text != self.given) { self.text = self.given; } }
+        changed has-focus => { if (self.has-focus) { self.select-all(); } else { root.commit(); } }
+        accepted => { root.commit(); self.select-all(); }
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                self.text = DisplayNight.shift-time(self.text, e.text == Key.UpArrow ? 15 : -15);
+                root.commit();
+                self.select-all();
+                return accept;
+            }
+            if (e.text == Key.Escape && self.text != root.time) { self.text = root.time; self.select-all(); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        x: parent.width - 30px; width: 27px; height: parent.height;
+        accessible-role: AccessibleRole.button; accessible-label: "Pick: " + root.label;
+        accessible-action-default => { root.pick(); }
+        Glyph { width: 14px; height: 14px; glyph: 9; ink: tf-ta.has-hover ? pal.ink : pal.quiet; }
+        tf-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick(); } }
+        KeyTarget { y: 3px; height: parent.height - 6px; ring: pal.ink; ring-radius: 5px; activated => { root.pick(); } }
+    }
+}
+
+/// The day with its levels. The rings are the entries and can be dragged; the list below does the same without a mouse.
+component Timeline inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <bool> on: DisplayNight.schedule-on;
+    property <color> line: on ? pal.accent : pal.quiet.with-alpha(0.7);
+    property <int> dragged: -1;
+    accessible-role: AccessibleRole.image;
+    accessible-label: "Brightness over the day. " + DisplayNight.schedule-text;
+    pure function y-of(level: int) -> length { return plot.height * (0.09 + (100 - level) / 80 * 0.80); }
+
+    plot := Rectangle {
+        x: 38px; y: 4px; width: parent.width - 48px; height: parent.height - 24px;
+        for n in DisplayNight.nights : Rectangle {
+            x: n.from * plot.width; width: (n.to - n.from) * plot.width; border-radius: 4px;
+            background: Tone.night-area(root.dark);
+        }
+        for level in [100, 80, 60, 40, 20] : Rectangle { y: root.y-of(level); height: 1px; background: pal.rule.with-alpha(0.75); }
+        for s in DisplayNight.steps : Rectangle {
+            x: s.from * plot.width; width: (s.to - s.from) * plot.width;
+            y: root.y-of(s.level); height: plot.height - self.y;
+            background: root.line.with-alpha(root.on ? 0.12 : 0.06);
+        }
+        for s in DisplayNight.steps : Rectangle {
+            x: s.from * plot.width - 1.25px; width: (s.to - s.from) * plot.width + 2.5px;
+            y: root.y-of(s.level) - 1.25px; height: 2.5px; background: root.line;
+        }
+        for s in DisplayNight.steps : Rectangle {
+            visible: s.before > 0 && s.before != s.level;
+            x: s.from * plot.width - 1.25px; width: 2.5px;
+            y: min(root.y-of(s.level), root.y-of(s.before)) - 1.25px;
+            height: abs(root.y-of(s.level) - root.y-of(s.before)) + 2.5px; background: root.line;
+        }
+        // The night level replaces the schedule within the night
+        if DisplayNight.night-level > 0 : Rectangle {
+            for n in DisplayNight.nights : Rectangle {
+                x: n.from * plot.width; width: (n.to - n.from) * plot.width;
+                y: root.y-of(DisplayNight.night-level) - 1.5px; height: 3px; background: Tone.night(root.dark);
+            }
+        }
+        if DisplayNight.held-level > 0 : Rectangle {
+            x: DisplayNight.held.from * plot.width; width: (DisplayNight.held.to - DisplayNight.held.from) * plot.width;
+            y: root.y-of(DisplayNight.held-level) - 1.5px; height: 3px; background: Tone.of(4, root.dark, pal.quiet);
+        }
+        if DisplayNight.now-text != "" : Rectangle {
+            x: DisplayNight.now-at * plot.width; width: 1px; y: -4px; height: plot.height + 4px;
+            background: pal.ink.with-alpha(0.8);
+        }
+        // The level that the charger reported last
+        if DisplayNight.now-text != "" && DisplayNight.brightness > 0 : Rectangle {
+            x: DisplayNight.now-at * plot.width - 3px; y: root.y-of(DisplayNight.brightness) - 3.5px;
+            width: 7px; height: 7px; border-radius: 3.5px; background: pal.ink;
+        }
+        for e[i] in DisplayNight.entries : Rectangle {
+            visible: e.minute >= 0;
+            width: 22px; height: 22px;
+            x: e.minute / 1440 * plot.width - 11px; y: root.y-of(e.level) - 11px;
+            Rectangle {
+                width: root.dragged == i || pt.has-hover ? 13px : 10px; height: self.width; border-radius: self.width / 2;
+                background: pal.surface; border-width: 2.5px;
+                border-color: e.problem ? Tone.of(3, root.dark, pal.quiet) : root.line;
+            }
+            pt := TouchArea {
+                mouse-cursor: self.pressed ? grabbing : grab;
+                moved => {
+                    if (self.pressed) {
+                        root.dragged = i;
+                        DisplayNight.move-entry(i,
+                            clamp(round((parent.x + self.mouse-x) / plot.width * 96), 0, 95) * 15,
+                            20 * clamp(round(5 - ((parent.y + self.mouse-y) / plot.height - 0.09) / 0.2), 1, 5));
+                    }
+                }
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        if (root.dragged >= 0) { root.dragged = -1; DisplayNight.drop-entry(); }
+                    }
+                }
+            }
+        }
+        if DisplayNight.now-text != "" : Rectangle {
+            property <length> mid: DisplayNight.now-at * plot.width;
+            width: 42px; height: 18px; border-radius: 4px; background: pal.ink;
+            x: clamp(self.mid - 21px, 0px, plot.width - 42px);
+            // Beside the line of the level at this time, never on it
+            y: DisplayNight.brightness > 50 ? root.y-of(DisplayNight.brightness) + 13px : plot.height * 0.14;
+            Text { text: DisplayNight.now-text; font-size: 10.5px; font-weight: 600; color: pal.surface; }
+        }
+        // What is under the pointer or being dragged
+        for e[i] in DisplayNight.entries : Rectangle {
+            visible: root.dragged == i;
+            width: 78px; height: 20px; border-radius: 5px; background: pal.glass; border-width: 1px; border-color: pal.accent;
+            x: clamp(e.minute / 1440 * plot.width - 39px, 0px, plot.width - 78px);
+            y: root.y-of(e.level) > 34px ? root.y-of(e.level) - 32px : root.y-of(e.level) + 12px;
+            Text { text: e.time + " · " + e.level + "%"; font-size: 11px; font-weight: 600; color: pal.ink; }
+        }
+    }
+    for level in [100, 80, 60, 40, 20] : Text {
+        x: 0px; width: 32px; y: plot.y + root.y-of(level) - 8px; height: 16px;
+        text: level + "%"; font-size: 10.5px; color: pal.quiet; horizontal-alignment: right; vertical-alignment: center;
+    }
+    for hour in [0, 6, 12, 18, 24] : Text {
+        width: 40px; height: 16px; y: parent.height - 16px;
+        x: plot.x + hour / 24 * plot.width - (hour == 24 ? 32px : 20px);
+        text: (hour < 10 ? "0" : "") + hour + ":00"; font-size: 10.5px; color: pal.quiet; horizontal-alignment: center;
+    }
+}
+
+component Legend inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <color> ink;
+    in property <string> text;
+    in property <bool> area;
+    spacing: 6px; horizontal-stretch: 0;
+    VerticalLayout {
+        alignment: center;
+        Rectangle { width: 11px; height: root.area ? 9px : 3px; border-radius: root.area ? 2px : 1.5px; background: root.area ? root.ink.with-alpha(0.45) : root.ink; }
+    }
+    Text { text: root.text; font-size: 11px; color: root.ink; vertical-alignment: center; }
+}
+
+component EntryRow inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <EntryData> entry;
+    in property <int> index;
+    callback pick();
+    height: 30px; spacing: 9px;
+    TimeField {
+        pal: root.pal; dark: root.dark; time: entry.time; problem: entry.problem;
+        label: "Time of entry " + (root.index + 1);
+        entered(t) => { DisplayNight.edit-time(root.index, t); }
+        pick => { root.pick(); }
+    }
+    Select {
+        width: 86px; pal: root.pal; label: "Brightness at " + entry.time;
+        names: ["20%", "40%", "60%", "80%", "100%"]; selected: entry.level / 20 - 1;
+        chosen(i) => { DisplayNight.edit-level(root.index, (i + 1) * 20); }
+    }
+    Rectangle {
+        horizontal-stretch: 1; min-width: 30px;
+        Rectangle {
+            x: 4px; width: parent.width - 8px; height: 4px; border-radius: 2px; background: pal.track;
+            Rectangle {
+                x: 0px; width: parent.width * entry.level / 100; border-radius: 2px;
+                background: DisplayNight.schedule-on ? pal.accent : pal.quiet;
+            }
+        }
+    }
+    Text {
+        width: 46px; vertical-alignment: center;
+        text: entry.mark == 1 ? "Current" : entry.mark == 2 ? "Next" : "";
+        font-size: 11.5px; color: entry.mark == 1 ? pal.accent : pal.quiet;
+    }
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 26px; height: 26px; border-radius: 6px;
+            background: bin-ta.has-hover ? pal.rule : transparent;
+            accessible-role: AccessibleRole.button; accessible-label: "Remove " + entry.time;
+            accessible-action-default => { DisplayNight.remove-entry(root.index); }
+            Glyph { width: 15px; height: 15px; glyph: 11; ink: bin-ta.has-hover ? pal.ink : pal.quiet; }
+            bin-ta := TouchArea { mouse-cursor: pointer; clicked => { DisplayNight.remove-entry(root.index); } }
+            KeyTarget { ring: pal.ink; activated => { DisplayNight.remove-entry(root.index); } }
+        }
+    }
+}
+
+/// One way of reading the charger at night.
+component PolicyCard inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <string> title;
+    in property <string> tag;
+    in property <color> tag-ink;
+    in property <string> detail;
+    in property <bool> selected;
+    /// Lower beside a title row that holds a control
+    in property <length> radio-y: 2px;
+    callback chosen();
+    vertical-stretch: 0;
+    border-radius: 9px;
+    background: selected ? pal.tint : pc-ta.has-hover ? pal.rule.with-alpha(0.5) : pal.glass;
+    border-width: 1px; border-color: selected ? pal.accent : pal.rule;
+    accessible-role: AccessibleRole.radio-button;
+    accessible-label: root.title + ". " + root.tag + ". " + root.detail;
+    accessible-checkable: true; accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    pc-ta := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+    HorizontalLayout {
+        padding: 9px; padding-left: 12px; padding-right: 12px; spacing: 11px;
+        VerticalLayout {
+            alignment: start; padding-top: root.radio-y;
+            Rectangle {
+                width: 14px; height: 14px; border-radius: 7px;
+                border-width: root.selected ? 4px : 1.5px; border-color: root.selected ? pal.accent : pal.quiet;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 3px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1; min-width: 0px; text: root.title; font-size: 12.5px; font-weight: 600; color: pal.ink;
+                    vertical-alignment: center;
+                }
+                if root.tag != "" : Text { text: root.tag; font-size: 11px; color: root.tag-ink; vertical-alignment: center; }
+                @children
+            }
+            Text { text: root.detail; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        }
+    }
+    KeyTarget { ring: pal.ink; ring-radius: 9px; activated => { root.chosen(); } }
+}
+
+component Picture inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <WallpaperData> wallpaper;
+    height: self.width * 170 / 560;
+    border-radius: 6px; clip: true;
+    background: pal.track;
+    if wallpaper.has-picture : Image { width: 100%; height: 100%; source: wallpaper.picture; image-fit: fill; }
+    if !wallpaper.has-picture : Text {
+        width: parent.width - 12px; text: wallpaper.id == "" ? "" : "No picture on this PC";
+        font-size: 11px; color: pal.quiet; wrap: word-wrap; horizontal-alignment: center;
+    }
+}
+
+/// Whether a wallpaper is used, or the way to use it.
+component WallpaperState inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <WallpaperData> wallpaper;
+    in property <bool> action: true;
+    callback use();
+    spacing: 4px; alignment: end;
+    if wallpaper.state == 1 : VerticalLayout { alignment: center; Glyph { width: 12px; height: 12px; glyph: 13; ink: pal.accent; } }
+    if wallpaper.state != 0 : Text {
+        text: wallpaper.state == 1 ? "Active" : wallpaper.state == 2 ? "Last known" : wallpaper.state == 3 ? "Requested" : "Not listed";
+        font-size: 11.5px; vertical-alignment: center;
+        color: wallpaper.state == 1 ? pal.accent : wallpaper.state == 3 ? Tone.of(1, root.dark, pal.quiet) : pal.quiet;
+    }
+    if wallpaper.state == 0 && root.action : LinkText {
+        pal: root.pal; text: "Set wallpaper"; label: "Set " + wallpaper.name + " as the wallpaper";
+        enabled: DisplayNight.ready; clicked => { root.use(); }
+    }
+}
+
+component WallpaperTile inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <WallpaperData> wallpaper;
+    callback use();
+    property <bool> usable: wallpaper.state == 0 && DisplayNight.ready;
+    border-radius: 9px;
+    background: wallpaper.state == 1 ? pal.tint : wt-ta.has-hover && usable ? pal.rule.with-alpha(0.6) : pal.glass;
+    border-width: 1px; border-color: wallpaper.state == 1 ? pal.accent : pal.rule;
+    wt-ta := TouchArea { enabled: root.usable; mouse-cursor: root.usable ? pointer : default; clicked => { root.use(); } }
+    VerticalLayout {
+        padding: 6px; padding-bottom: 5px; spacing: 5px;
+        Picture { pal: root.pal; wallpaper: root.wallpaper; }
+        HorizontalLayout {
+            height: 20px; padding-left: 3px; padding-right: 3px; spacing: 6px;
+            Text {
+                horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                text: wallpaper.name; font-size: 12px; font-weight: 600; color: pal.ink; vertical-alignment: center;
+            }
+            WallpaperState { horizontal-stretch: 0; pal: root.pal; dark: root.dark; wallpaper: root.wallpaper; use => { root.use(); } }
+        }
+    }
+}
+
+component CustomWallpaper inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    in property <WallpaperData> wallpaper;
+    callback use();
+    spacing: 13px; vertical-stretch: 0;
+    VerticalLayout {
+        alignment: start;
+        Picture { width: min(210px, root.width * 0.46); pal: root.pal; wallpaper: root.wallpaper; }
+    }
+    if DisplayNight.renaming != wallpaper.id : VerticalLayout {
+        horizontal-stretch: 1; alignment: start; spacing: 4px; padding-top: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                text: wallpaper.name; font-size: 12.5px; font-weight: 600; color: pal.ink; vertical-alignment: center;
+            }
+            LinkText { pal: root.pal; text: "Rename"; label: "Rename " + wallpaper.name; clicked => { DisplayNight.renaming = wallpaper.id; } }
+        }
+        Text { text: wallpaper.state == 1 ? "Stored and used as the wallpaper" : "Stored on the charger"; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            WallpaperState { pal: root.pal; dark: root.dark; wallpaper: root.wallpaper; use => { root.use(); } }
+        }
+    }
+    if DisplayNight.renaming == wallpaper.id : VerticalLayout {
+        horizontal-stretch: 1; alignment: start; spacing: 6px;
+        name-edit := LineEdit {
+            font-size: 12px; height: 28px; accessible-label: "Name of the custom wallpaper";
+            init => { self.text = wallpaper.name; self.focus(); self.select-all(); }
+            accepted(t) => { DisplayNight.rename(wallpaper.id, t); }
+            key-pressed(e) => { if (e.text == Key.Escape) { DisplayNight.renaming = ""; return accept; } reject }
+        }
+        HorizontalLayout {
+            spacing: 7px; alignment: start;
+            PushButton { pal: root.pal; strong: true; text: "Save name"; clicked => { DisplayNight.rename(wallpaper.id, name-edit.text); } }
+            PushButton { pal: root.pal; text: "Cancel"; clicked => { DisplayNight.renaming = ""; } }
+        }
+    }
+}
+
+export component DisplayNightStudio inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <bool> dark;
+    /// Width available to the page.
+    in property <length> page: 1024px;
+    in property <length> page-h: 588px;
+    in property <ChargerDisplayData> display;
+
+    callback set-brightness(int);
+    callback set-sleep-timer(int);
+    callback set-clock-style(int);
+    callback toggle-pref(string);
+    callback sync-clock();
+    callback resume-brightness-schedule();
+    callback resume-night-schedule();
+    callback select-wallpaper(string);
+    callback set-night-policy(string);
+    callback set-night-sample-min(int);
+    callback choose-image();
+
+    property <bool> narrow: page < 1000px;
+    property <length> side-w: narrow ? 82px : page < 1200px ? 188px : 214px;
+    property <length> main-w: page - side-w - 22px;
+    property <length> mid-w: clamp(main-w * 0.44, 330px, 520px);
+    property <length> right-w: main-w - mid-w;
+    property <length> air: page-h > 584px ? 4px : 0px;
+    property <length> active-w: mid-w - 26px - air;
+    property <int> section: DisplayNight.section;
+    property <bool> details: DisplayNight.details;
+    property <bool> last-night: DisplayNight.last-night;
+    property <length> tile-w: DisplayNight.tile-w;
+    changed section => {
+        DisplayNight.details = false; DisplayNight.last-night = false; DisplayNight.zone-open = false; DisplayNight.renaming = "";
+        DisplayNight.refresh();
+    }
+    changed details => { DisplayNight.refresh(); }
+    changed last-night => { DisplayNight.refresh(); }
+    property <bool> zone-open: DisplayNight.zone-open;
+    changed zone-open => { if (!zone-open) { DisplayNight.zone-query = ""; } }
+    changed tile-w => { DisplayNight.refresh(); }
+    changed active-w => { DisplayNight.active-w = root.active-w; DisplayNight.refresh(); }
+    init => { DisplayNight.active-w = root.active-w; DisplayNight.refresh(); }
+    spacing: 11px;
+
+    // Which time the picker is for: an entry, or -2 and -3 for start and end of the night
+    property <int> picking: -1;
+    property <string> shown-time;
+    function pick(what: int, time: string) {
+        root.picking = what;
+        root.shown-time = time;
+        picker.show();
+    }
+    pure function two(n: int) -> string { return (n < 10 ? "0" : "") + n; }
+    picker := TimePickerPopup {
+        x: root.narrow ? 120px : 300px; y: 20px;
+        use-24-hour-format: true;
+        title: "Choose a time";
+        time: { hour: floor(DisplayNight.minutes(root.shown-time) / 60), minute: mod(DisplayNight.minutes(root.shown-time), 60), second: 0 };
+        accepted(t) => {
+            if (root.picking >= 0) { DisplayNight.edit-time(root.picking, root.two(t.hour) + ":" + root.two(t.minute)); }
+            else if (root.picking == -2) { DisplayNight.set-window(root.two(t.hour) + ":" + root.two(t.minute), DisplayNight.night-end); }
+            else { DisplayNight.set-window(DisplayNight.night-start, root.two(t.hour) + ":" + root.two(t.minute)); }
+            picker.close();
+        }
+        canceled => { picker.close(); }
+    }
+
+    // ---------------------------------------------------------------- Sections
+    Rectangle {
+        width: root.side-w;
+        border-radius: 14px; background: pal.surface; border-width: 1px; border-color: pal.rule;
+        VerticalLayout {
+            padding: root.narrow ? 6px : 9px; alignment: start; spacing: 4px;
+            for s[i] in [
+                { t: "Display", s: "Display", d: "Screen and clock" },
+                { t: "Schedule", s: "Schedule", d: "Daily brightness" },
+                { t: "Night", s: "Night", d: "Sleep and readings" },
+                { t: "Wallpapers", s: "Pictures", d: "Gallery and upload" },
+            ] : SectionButton {
+                pal: root.pal; title: s.t; short: s.s; detail: s.d; glyph: 4 + i;
+                selected: DisplayNight.section == i; narrow: root.narrow;
+                clicked => { DisplayNight.section = i; }
+            }
+        }
+        Rectangle {
+            x: root.narrow ? 6px : 9px; y: self.x;
+            width: parent.width - 2 * self.x; height: (root.narrow ? 58px : 54px) * 4 + 12px;
+            KeyTarget {
+                ring: pal.ink; steps: true; ring-radius: 11px;
+                accessible-role: AccessibleRole.tab-list; accessible-label: "Display and night sections";
+                step(d) => { DisplayNight.section = mod(DisplayNight.section + d + 4, 4); }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- The charger, and what comes next
+    Column {
+        width: root.mid-w; pal: root.pal;
+        ScreenCard { pal: root.pal; air: root.air; dark: root.dark; display: root.display; }
+        if DisplayNight.details : Card {
+            pal: root.pal; air: root.air; title: "Technical details"; fill: true; vertical-stretch: 1;
+            FactList { pal: root.pal; rows: DisplayNight.evidence; }
+            Rule { pal: root.pal; }
+            Text { text: "Night settings"; font-size: 12px; font-weight: 600; color: pal.ink; }
+            FactList { pal: root.pal; rows: DisplayNight.planned-evidence; }
+        }
+        if !DisplayNight.details && DisplayNight.section <= 1 : PlannedCard {
+            pal: root.pal; air: root.air; dark: root.dark; title: "Coming up"; glyph: 5;
+            rows: DisplayNight.coming; footer: DisplayNight.coming-note;
+        }
+        if !DisplayNight.details && DisplayNight.section == 2 : PlannedCard {
+            pal: root.pal; air: root.air; dark: root.dark; title: "Tonight"; glyph: 6; status: DisplayNight.tonight-state;
+            rows: DisplayNight.tonight; footer: DisplayNight.tonight-note;
+        }
+        if !DisplayNight.details && DisplayNight.section == 3 : Card {
+            pal: root.pal; air: root.air; title: "Active wallpaper"; glyph: 7; fill: true; vertical-stretch: 1;
+            Picture { pal: root.pal; wallpaper: DisplayNight.active; }
+            HorizontalLayout {
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 2px;
+                    Text { text: DisplayNight.active.name; font-size: 13px; font-weight: 600; color: pal.ink; overflow: elide; }
+                    Text { text: DisplayNight.active-origin; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+                }
+                WallpaperState { pal: root.pal; dark: root.dark; wallpaper: DisplayNight.active; action: false; }
+            }
+            Rule { pal: root.pal; }
+            Outcome {
+                pal: root.pal; dark: root.dark;
+                data: { kind: 0, text: "Custom uploads use Cloud. Review the crop and confirm replacement before anything is sent." };
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Display
+    if DisplayNight.section == 0 : Column {
+        width: root.right-w; pal: root.pal;
+        if DisplayNight.blocked != "" : Card {
+            pal: root.pal; air: root.air; pad: 11px;
+            Outcome { pal: root.pal; dark: root.dark; data: { kind: 4, text: DisplayNight.blocked }; }
+        }
+        Card {
+            pal: root.pal; air: root.air; title: "Screen brightness"; glyph: 8;
+            state: DisplayNight.brightness-state;
+            state-ink: DisplayNight.brightness-tone == 1 ? pal.accent : DisplayNight.brightness-tone == 2 ? Tone.of(4, root.dark, pal.quiet) : pal.quiet;
+            Choices {
+                pal: root.pal; label: "Screen brightness"; names: ["20%", "40%", "60%", "80%", "100%"];
+                enabled: DisplayNight.ready; selected: DisplayNight.brightness / 20 - 1;
+                chosen(i) => { root.set-brightness((i + 1) * 20); }
+            }
+            if DisplayNight.brightness-result.text != "" : Outcome { pal: root.pal; dark: root.dark; data: DisplayNight.brightness-result; }
+            if DisplayNight.brightness-note != "" : Outcome { pal: root.pal; dark: root.dark; data: { kind: 0, text: DisplayNight.brightness-note }; }
+            if DisplayNight.can-resume : HorizontalLayout {
+                spacing: 16px; padding-left: 21px; alignment: start;
+                LinkText { pal: root.pal; text: "Resume schedule"; clicked => { root.resume-brightness-schedule(); } }
+                if DisplayNight.can-keep : LinkText {
+                    pal: root.pal; text: "Keep until I resume"; clicked => { DisplayNight.keep-override(); }
+                }
+            }
+        }
+        Card {
+            pal: root.pal; air: root.air; title: "Screen timeout"; glyph: 4;
+            Choices {
+                pal: root.pal; label: "Screen timeout"; names: ["1 min", "5 min", "10 min", "30 min", "Never"];
+                enabled: DisplayNight.ready;
+                selected: DisplayNight.timeout == 1 ? 0 : DisplayNight.timeout == 5 ? 1 : DisplayNight.timeout == 10 ? 2
+                    : DisplayNight.timeout == 30 ? 3 : DisplayNight.timeout == 0 ? 4 : -1;
+                chosen(i) => { root.set-sleep-timer(i == 0 ? 1 : i == 1 ? 5 : i == 2 ? 10 : i == 3 ? 30 : 0); }
+            }
+            if DisplayNight.timeout-result.text != "" : Outcome { pal: root.pal; dark: root.dark; data: DisplayNight.timeout-result; }
+            if DisplayNight.timeout-note != "" : Text { text: DisplayNight.timeout-note; font-size: 11.5px; color: pal.quiet; wrap: word-wrap; }
+        }
+        Card {
+            pal: root.pal; air: root.air; title: "Clock"; glyph: 9; fill: true; vertical-stretch: 1;
+            SettingSwitch {
+                pal: root.pal; dark: root.dark; text: "Show clock when idle"; checked: DisplayNight.clock-on;
+                enabled: DisplayNight.ready; toggled => { root.toggle-pref("clock_enabled"); }
+            }
+            Rule { pal: root.pal; }
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1; preferred-width: 0px; spacing: 5px;
+                    FieldLabel { pal: root.pal; text: "Time format"; font-weight: 500; }
+                    Choices {
+                        pal: root.pal; label: "Time format"; names: ["12-hour", "24-hour"]; enabled: DisplayNight.ready;
+                        selected: DisplayNight.clock-format; chosen(i) => { DisplayNight.set-clock-format(i); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; preferred-width: 0px; spacing: 5px;
+                    FieldLabel { pal: root.pal; text: "Position"; font-weight: 500; }
+                    Choices {
+                        pal: root.pal; label: "Position of the clock"; names: ["Left", "Centred"]; enabled: DisplayNight.ready;
+                        selected: DisplayNight.clock-position < 0 ? -1 : 1 - DisplayNight.clock-position;
+                        chosen(i) => { root.set-clock-style(1 - i); }
+                    }
+                }
+            }
+            if DisplayNight.clock-result.text != "" : Outcome { pal: root.pal; dark: root.dark; data: DisplayNight.clock-result; }
+            Rule { pal: root.pal; }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 2px; alignment: center;
+                    Text { text: "Clock sync"; font-size: 12px; font-weight: 600; color: pal.ink; }
+                    Text { text: DisplayNight.sync-text; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PushButton { pal: root.pal; text: "Sync clock now"; enabled: DisplayNight.ready; clicked => { root.sync-clock(); } }
+                }
+            }
+            if DisplayNight.sync-result.text != "" : Outcome { pal: root.pal; dark: root.dark; data: DisplayNight.sync-result; }
+            Text { text: "The preview uses your PC clock. Sync sends its time to the charger."; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
+        }
+    }
+
+    // ---------------------------------------------------------------- Schedule
+    if DisplayNight.section == 1 : Rectangle {
+        width: root.right-w;
+        // Placed, so that the largest height of its cards does not limit the page
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 11px;
+            Rectangle {
+                vertical-stretch: 1; min-height: 176px; max-height: 340px; preferred-height: 236px;
+                border-radius: 13px; background: pal.surface; border-width: 1px; border-color: pal.rule;
+                VerticalLayout {
+                    padding: 13px + root.air / 2; spacing: 7px + root.air / 2;
+                    HorizontalLayout {
+                        height: 20px; spacing: 8px;
+                        VerticalLayout { alignment: center; Glyph { width: 17px; height: 17px; glyph: 8; ink: pal.accent; } }
+                        Text { text: "Brightness schedule"; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                        Text {
+                            horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; vertical-alignment: center;
+                            text: DisplayNight.schedule-text; font-size: 11px; color: pal.quiet;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 36px; height: 19px;
+                                accessible-role: AccessibleRole.switch; accessible-label: "Brightness schedule";
+                                accessible-checkable: true; accessible-checked: DisplayNight.schedule-on;
+                                accessible-action-default => { root.toggle-pref("schedule"); }
+                                MiniSwitch { checked: DisplayNight.schedule-on; dark: root.dark; accent: pal.accent; toggled => { root.toggle-pref("schedule"); } }
+                                KeyTarget { x: -4px; y: -4px; width: 44px; height: 27px; ring: pal.ink; ring-radius: 13px; activated => { root.toggle-pref("schedule"); } }
+                            }
+                        }
+                    }
+                    Timeline { vertical-stretch: 1; pal: root.pal; dark: root.dark; }
+                    HorizontalLayout {
+                        height: 14px; spacing: 14px;
+                        Legend { pal: root.pal; ink: DisplayNight.schedule-on ? pal.accent : pal.quiet; text: DisplayNight.schedule-on ? "Brightness" : "Brightness · off"; }
+                        if DisplayNight.held-level > 0 : Legend { pal: root.pal; ink: Tone.of(4, root.dark, pal.quiet); text: "By hand · " + DisplayNight.held-level + "%"; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if DisplayNight.night-legend != "" : Legend { pal: root.pal; ink: Tone.night(root.dark); area: true; text: DisplayNight.night-legend; }
+                    }
+                }
+            }
+            Rectangle {
+                property <length> rows-h: DisplayNight.entries.length * 36px - 6px;
+                vertical-stretch: 0; min-height: 216px; preferred-height: 150px + max(66px, rows-h); max-height: self.preferred-height;
+                border-radius: 13px; background: pal.surface; border-width: 1px; border-color: pal.rule;
+                VerticalLayout {
+                    padding: 13px; padding-bottom: 11px; spacing: 9px;
+                    HorizontalLayout {
+                        height: 18px; spacing: 9px;
+                        Text { text: DisplayNight.zone-open ? "Time zone" : "Daily changes"; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                        Text {
+                            horizontal-stretch: 1; min-width: 0px;
+                            text: DisplayNight.zone-open ? "" : DisplayNight.entries.length + " of " + DisplayNight.most-entries;
+                            font-size: 11px; color: pal.quiet; vertical-alignment: center;
+                        }
+                        if !DisplayNight.zone-open : LinkText {
+                            pal: root.pal; text: "+ Add time"; label: "Add a time"; enabled: DisplayNight.entries.length < DisplayNight.most-entries;
+                            clicked => { DisplayNight.add-entry(); }
+                        }
+                        if DisplayNight.zone-open : LinkText { pal: root.pal; text: "Back"; clicked => { DisplayNight.zone-open = false; } }
+                    }
+                    if !DisplayNight.zone-open : Rectangle {
+                        vertical-stretch: 1; min-height: 66px;
+                        rows-flick := Flickable {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            content-width: self.width; content-height: max(self.height, rows-col.preferred-height);
+                            rows-col := VerticalLayout {
+                                width: parent.width; alignment: start; spacing: 6px;
+                                for e[i] in DisplayNight.entries : EntryRow {
+                                    pal: root.pal; dark: root.dark; entry: e; index: i;
+                                    pick => { root.pick(i, e.time); }
+                                }
+                                if DisplayNight.entries.length == 0 : Text {
+                                    text: "No times yet. Add one, and the brightness changes to its level every day at that time.";
+                                    font-size: 11.5px; color: pal.quiet; wrap: word-wrap;
+                                }
+                            }
+                        }
+                        ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: rows-flick.height; total: rows-flick.content-height; offset: rows-flick.content-y; }
+                    }
+                    if DisplayNight.zone-open : VerticalLayout {
+                        vertical-stretch: 1; spacing: 6px;
+                        LineEdit {
+                            height: 28px; font-size: 12px; placeholder-text: "Search, for example Berlin"; accessible-label: "Search for a time zone";
+                            text <=> DisplayNight.zone-query;
+                            init => { self.focus(); DisplayNight.search-zone(self.text); }
+                            edited(t) => { DisplayNight.search-zone(t); }
+                            accepted(t) => { if (DisplayNight.zones.length > 0) { DisplayNight.choose-zone(DisplayNight.zones[0]); DisplayNight.zone-open = false; } }
+                            key-pressed(e) => { if (e.text == Key.Escape) { DisplayNight.zone-open = false; return accept; } reject }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1; min-height: 50px;
+                            zone-flick := Flickable {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                content-width: self.width; content-height: max(self.height, zone-col.preferred-height);
+                                zone-col := VerticalLayout {
+                                    width: parent.width; alignment: start;
+                                    for z in DisplayNight.zones : Rectangle {
+                                        height: 25px; border-radius: 6px; background: z-ta.has-hover ? pal.rule : z == DisplayNight.zone ? pal.tint : transparent;
+                                        accessible-role: AccessibleRole.button; accessible-label: z;
+                                        accessible-action-default => { DisplayNight.choose-zone(z); DisplayNight.zone-open = false; }
+                                        Text { x: 9px; text: z; font-size: 12px; color: pal.ink; vertical-alignment: center; height: parent.height; }
+                                        z-ta := TouchArea { mouse-cursor: pointer; clicked => { DisplayNight.choose-zone(z); DisplayNight.zone-open = false; } }
+                                        KeyTarget { ring: pal.ink; activated => { DisplayNight.choose-zone(z); DisplayNight.zone-open = false; } }
+                                    }
+                                    if DisplayNight.zones.length == 0 : Text { text: "No time zone with this name."; font-size: 11.5px; color: pal.quiet; }
+                                }
+                            }
+                            ScrollMark { x: parent.width + 4px; ink: pal.rule; shown: zone-flick.height; total: zone-flick.content-height; offset: zone-flick.content-y; }
+                        }
+                    }
+                    Rule { pal: root.pal; }
+                    HorizontalLayout {
+                        height: 30px; spacing: 10px;
+                        Text { horizontal-stretch: 1; text: "Time zone"; font-size: 12px; font-weight: 500; color: pal.ink; vertical-alignment: center; }
+                        Rectangle {
+                            width: min(230px, zone-name.preferred-width + 42px);
+                            border-radius: 7px; background: zn-ta.has-hover ? pal.rule : pal.glass; border-width: 1px; border-color: pal.rule;
+                            accessible-role: AccessibleRole.button; accessible-label: "Time zone: " + DisplayNight.zone;
+                            accessible-action-default => { DisplayNight.zone-open = !DisplayNight.zone-open; }
+                            zone-name := Text {
+                                x: 12px; width: parent.width - 38px; overflow: elide; text: DisplayNight.zone; font-size: 12px; color: pal.ink;
+                                vertical-alignment: center; height: parent.height;
+                            }
+                            Path {
+                                x: parent.width - 22px; y: 12px; width: 9px; height: 6px; viewbox-width: 9; viewbox-height: 6;
+                                commands: DisplayNight.zone-open ? "M0.8 5 L4.5 1.2 L8.2 5" : "M0.8 1 L4.5 4.8 L8.2 1"; stroke: pal.quiet; stroke-width: 1.4px;
+                            }
+                            zn-ta := TouchArea { mouse-cursor: pointer; clicked => { DisplayNight.zone-open = !DisplayNight.zone-open; } }
+                            KeyTarget { ring: pal.ink; activated => { DisplayNight.zone-open = !DisplayNight.zone-open; } }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 32px; spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+                            text: DisplayNight.problem != "" ? DisplayNight.problem : DisplayNight.unsaved ? "Not saved yet. The saved schedule stays in control." : DisplayNight.saved-text;
+                            font-size: 11px; color: DisplayNight.problem != "" ? Tone.of(3, root.dark, pal.quiet) : DisplayNight.unsaved ? Tone.of(4, root.dark, pal.quiet) : pal.quiet;
+                        }
+                        if DisplayNight.unsaved : VerticalLayout { alignment: center; PushButton { pal: root.pal; text: "Discard"; clicked => { DisplayNight.discard-schedule(); } } }
+                        VerticalLayout { alignment: center; PushButton { pal: root.pal; strong: true; text: "Save schedule"; enabled: DisplayNight.unsaved && DisplayNight.problem == ""; clicked => { DisplayNight.save-schedule(); } } }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Night
+    if DisplayNight.section == 2 : Column {
+        width: root.right-w; pal: root.pal;
+        if DisplayNight.night-held : Card {
+            pal: root.pal; air: root.air; pad: 11px;
+            Outcome {
+                pal: root.pal; dark: root.dark; data: { kind: 4, text: DisplayNight.night-held-text };
+                VerticalLayout {
+                    alignment: center;
+                    PushButton { pal: root.pal; strong: true; text: "Resume night schedule"; clicked => { root.resume-night-schedule(); } }
+                }
+            }
+        }
+        Card {
+            pal: root.pal; air: root.air;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout { alignment: center; Glyph { width: 17px; height: 17px; glyph: 6; ink: pal.accent; } }
+                Text { horizontal-stretch: 1; min-width: 0px; text: "Night window"; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                TimeField {
+                    pal: root.pal; dark: root.dark; time: DisplayNight.night-start; label: "Start of the night"; problem: DisplayNight.window-problem == 0;
+                    entered(t) => { DisplayNight.set-window(t, DisplayNight.night-end); }
+                    pick => { root.pick(-2, DisplayNight.night-start); }
+                }
+                Text { text: "to"; font-size: 12px; color: pal.quiet; vertical-alignment: center; }
+                TimeField {
+                    pal: root.pal; dark: root.dark; time: DisplayNight.night-end; label: "End of the night"; problem: DisplayNight.window-problem == 1;
+                    entered(t) => { DisplayNight.set-window(DisplayNight.night-start, t); }
+                    pick => { root.pick(-3, DisplayNight.night-end); }
+                }
+            }
+            if DisplayNight.window-problem-text != "" : Outcome { pal: root.pal; dark: root.dark; data: { kind: 3, text: DisplayNight.window-problem-text }; }
+            Rule { pal: root.pal; }
+            FieldLabel { pal: root.pal; text: "Night display"; font-weight: 500; }
+            Choices {
+                pal: root.pal; label: "Night display"; names: ["No changes", DisplayNight.clock-choice, "Screen off"];
+                selected: DisplayNight.night-choice; chosen(i) => { DisplayNight.set-night-choice(i); }
+            }
+            if DisplayNight.night-choice == 1 : SettingSwitch {
+                pal: root.pal; dark: root.dark; text: "Dim the screen at night"; checked: DisplayNight.dim-on;
+                detail: "Lowers the brightness for the night and restores it afterwards.";
+                toggled => { DisplayNight.toggle-dim(); }
+            }
+            if DisplayNight.night-choice == 1 && DisplayNight.dim-on : Choices {
+                pal: root.pal; label: "Brightness at night"; names: ["20%", "40%", "60%", "80%", "100%"];
+                selected: DisplayNight.dim-level / 20 - 1; chosen(i) => { DisplayNight.set-dim-level((i + 1) * 20); }
+            }
+            Text { text: DisplayNight.night-note; font-size: 11.5px; color: pal.quiet; wrap: word-wrap; }
+        }
+        if !DisplayNight.last-night : Card {
+            pal: root.pal; air: root.air; title: "Overnight readings"; glyph: 9; state: DisplayNight.window-length; fill: true; vertical-stretch: 1;
+            if DisplayNight.night-choice == 2 : PolicyCard {
+                pal: root.pal; dark: root.dark; title: "Keep screen dark"; tag: "Recommended"; tag-ink: pal.accent;
+                detail: DisplayNight.dark-estimate;
+                selected: DisplayNight.policy == 0; chosen => { root.set-night-policy("dark"); }
+            }
+            if DisplayNight.night-choice == 2 : PolicyCard {
+                pal: root.pal; dark: root.dark; title: "Periodic sampling"; radio-y: 6px; detail: DisplayNight.sample-estimate;
+                selected: DisplayNight.policy == 1; chosen => { root.set-night-policy("sample"); }
+                VerticalLayout {
+                    alignment: center;
+                    Select {
+                        width: 116px; height: 26px; pal: root.pal; label: "Time between samples";
+                        names: ["Every 5 min", "Every 10 min", "Every 15 min", "Every 30 min", "Every 60 min"];
+                        selected: DisplayNight.interval;
+                        chosen(i) => { root.set-night-sample-min(i == 0 ? 5 : i == 1 ? 10 : i == 2 ? 15 : i == 3 ? 30 : 60); }
+                    }
+                }
+            }
+            if DisplayNight.night-choice == 2 : PolicyCard {
+                pal: root.pal; dark: root.dark; title: "Continuous"; tag: "Advanced"; tag-ink: Tone.night(root.dark);
+                detail: "Polling keeps the screen lit most of the night. Readings continue while connected and can still have gaps.";
+                selected: DisplayNight.policy == 2; chosen => { root.set-night-policy("continuous"); }
+            }
+            if DisplayNight.night-choice != 2 : Text { text: DisplayNight.readings-note; font-size: 11.5px; color: pal.quiet; wrap: word-wrap; }
+            Rule { pal: root.pal; }
+            VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    Text { horizontal-stretch: 1; text: DisplayNight.summary-title; font-size: 12px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                    if DisplayNight.summary-known : LinkText { pal: root.pal; text: "Details ›"; label: "Details of the last night"; clicked => { DisplayNight.last-night = true; } }
+                }
+                Text { text: DisplayNight.summary-text; font-size: 11.5px; color: pal.quiet; wrap: word-wrap; }
+            }
+        }
+        if DisplayNight.last-night : Card {
+            pal: root.pal; air: root.air; fill: true; vertical-stretch: 1;
+            HorizontalLayout {
+                Text { horizontal-stretch: 1; text: DisplayNight.summary-title; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                LinkText { pal: root.pal; text: "Close"; label: "Close the details of the last night"; clicked => { DisplayNight.last-night = false; } }
+            }
+            FactList { pal: root.pal; rows: DisplayNight.summary-facts; name-w: 118px; }
+            if DisplayNight.summary-events.length > 0 : Rule { pal: root.pal; }
+            if DisplayNight.summary-events.length > 0 : Text { text: "What happened"; font-size: 12px; font-weight: 600; color: pal.ink; }
+            FactList { pal: root.pal; rows: DisplayNight.summary-events; name-w: 46px; }
+        }
+    }
+
+    // ---------------------------------------------------------------- Wallpapers
+    if DisplayNight.section == 3 : Column {
+        width: root.right-w; pal: root.pal;
+        Card {
+            pal: root.pal; air: root.air; title: "Built-in wallpapers"; state: DisplayNight.built-in-count;
+            tiles := Rectangle {
+                property <length> gap: 9px;
+                // Large on a normal window, but never so large that the custom wallpaper leaves the page
+                property <int> columns: self.width > 640px ? 4 : 2;
+                property <length> tile: (self.width - (self.columns - 1) * self.gap) / self.columns;
+                property <length> tile-h: (self.tile - 12px) * 170 / 560 + 36px;
+                height: self.columns == 4 ? self.tile-h : 2 * self.tile-h + self.gap;
+                property <length> picture: self.tile - 12px;
+                changed picture => { DisplayNight.tile-w = self.picture; }
+                init => { DisplayNight.tile-w = self.picture; }
+                for w[i] in DisplayNight.built-in : WallpaperTile {
+                    x: mod(i, tiles.columns) * (tiles.tile + tiles.gap); y: floor(i / tiles.columns) * (tiles.tile-h + tiles.gap);
+                    width: tiles.tile; height: tiles.tile-h;
+                    pal: root.pal; dark: root.dark; wallpaper: w; use => { root.select-wallpaper(w.id); }
+                }
+            }
+            if DisplayNight.wallpaper-result.text != "" : Outcome { pal: root.pal; dark: root.dark; data: DisplayNight.wallpaper-result; }
+            if DisplayNight.blocked != "" && DisplayNight.wallpaper-result.text == "" : Outcome { pal: root.pal; dark: root.dark; data: { kind: 4, text: DisplayNight.blocked }; }
+        }
+        Card {
+            pal: root.pal; air: root.air; title: "Custom wallpaper"; state: DisplayNight.slot-text; fill: true; vertical-stretch: 1;
+            for w in DisplayNight.custom : CustomWallpaper {
+                pal: root.pal; dark: root.dark; wallpaper: w; use => { root.select-wallpaper(w.id); }
+            }
+            Rule { pal: root.pal; }
+            HorizontalLayout {
+                spacing: 14px;
+                Text { horizontal-stretch: 1; min-width: 0px; text: DisplayNight.upload-note; font-size: 11.5px; color: pal.quiet; wrap: word-wrap; vertical-alignment: center; }
+                VerticalLayout {
+                    alignment: center;
+                    PushButton {
+                        height: 32px; pal: root.pal; filled: true; glyph: 10; text: "Choose image…"; enabled: DisplayNight.can-choose;
+                        focus-serial: DisplayNight.focus-choose;
+                        clicked => { root.choose-image(); }
+                    }
+                }
+            }
+        }
+    }
+}

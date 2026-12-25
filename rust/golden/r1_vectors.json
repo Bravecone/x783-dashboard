@@ -1,0 +1,1007 @@
+{
+  "schema_version": 1,
+  "generated_by": "rust/tools/export_golden_vectors.py",
+  "protocol": {
+    "official_1104": [
+      "11040024000000000000000000000000000000000000000000000000000000000000000000000000915A",
+      "110400240100000000000000000000000000000000000000000000000000000000000000000000005087",
+      "11040024030100000000000000000000000000000000000000000000000000000000000000000000FDBC",
+      "11040024030500000000000000000000000000000000000000000000000000000000000000000000487C"
+    ],
+    "queries": {
+      "01": "AA010001003C74",
+      "06": "AA060001003D00"
+    },
+    "modes": {
+      "adaptive": "11040024000000000000000000000000000000000000000000000000000000000000000000000000915A",
+      "thermal_safe": "110400240100000000000000000000000000000000000000000000000000000000000000000000005087",
+      "priority_c1": "11040024030100000000000000000000000000000000000000000000000000000000000000000000FDBC",
+      "priority_c1_c3": "11040024030500000000000000000000000000000000000000000000000000000000000000000000487C"
+    },
+    "clock_frames": [
+      {
+        "frame_hex": "110600093633090614060109002500",
+        "crc_ok": true,
+        "second": 54,
+        "minute": 51,
+        "hour": 9,
+        "weekday": 6,
+        "day": 20,
+        "month": 6,
+        "utc_offset_minutes": 540,
+        "utc_epoch_2026": 1781916714.0
+      },
+      {
+        "frame_hex": "110600093B3B17020302000500A240",
+        "crc_ok": true,
+        "second": 59,
+        "minute": 59,
+        "hour": 23,
+        "weekday": 2,
+        "day": 3,
+        "month": 2,
+        "utc_offset_minutes": -300,
+        "utc_epoch_2026": 1770181199.0
+      },
+      {
+        "frame_hex": "1106000900000003010701051E09C2",
+        "crc_ok": true,
+        "second": 0,
+        "minute": 0,
+        "hour": 0,
+        "weekday": 3,
+        "day": 1,
+        "month": 7,
+        "utc_offset_minutes": 330,
+        "utc_epoch_2026": 1782844200.0
+      },
+      {
+        "frame_hex": "11060009051E0C07060C0100004F2A",
+        "crc_ok": true,
+        "second": 5,
+        "minute": 30,
+        "hour": 12,
+        "weekday": 7,
+        "day": 6,
+        "month": 12,
+        "utc_offset_minutes": 0,
+        "utc_epoch_2026": 1796560205.0
+      }
+    ],
+    "time_roundtrips": [
+      {
+        "year": 2026,
+        "month": 6,
+        "day": 20,
+        "hour": 1,
+        "minute": 4,
+        "second": 21,
+        "utc_offset_minutes": 540,
+        "payload_hex": "150401061406010900",
+        "frame_hex": "110600091504010614060109006303",
+        "utc_epoch": 1781885061.0
+      },
+      {
+        "year": 2026,
+        "month": 1,
+        "day": 1,
+        "hour": 0,
+        "minute": 0,
+        "second": 0,
+        "utc_offset_minutes": 0,
+        "payload_hex": "000000040101010000",
+        "frame_hex": "110600090000000401010100008BA5",
+        "utc_epoch": 1767225600.0
+      },
+      {
+        "year": 2026,
+        "month": 3,
+        "day": 8,
+        "hour": 13,
+        "minute": 5,
+        "second": 9,
+        "utc_offset_minutes": -300,
+        "payload_hex": "09050D070803000500",
+        "frame_hex": "1106000909050D0708030005007210",
+        "utc_epoch": 1772993109.0
+      },
+      {
+        "year": 2026,
+        "month": 3,
+        "day": 8,
+        "hour": 13,
+        "minute": 5,
+        "second": 9,
+        "utc_offset_minutes": 330,
+        "payload_hex": "09050D07080301051E",
+        "frame_hex": "1106000909050D07080301051EA3D8",
+        "utc_epoch": 1772955309.0
+      },
+      {
+        "year": 2026,
+        "month": 3,
+        "day": 8,
+        "hour": 13,
+        "minute": 5,
+        "second": 9,
+        "utc_offset_minutes": -210,
+        "payload_hex": "09050D07080300031E",
+        "frame_hex": "1106000909050D07080300031EF1B8",
+        "utc_epoch": 1772987709.0
+      },
+      {
+        "year": 2026,
+        "month": 3,
+        "day": 8,
+        "hour": 13,
+        "minute": 5,
+        "second": 9,
+        "utc_offset_minutes": 765,
+        "payload_hex": "09050D070803010C2D",
+        "frame_hex": "1106000909050D070803010C2DE59D",
+        "utc_epoch": 1772929209.0
+      },
+      {
+        "year": 2027,
+        "month": 1,
+        "day": 1,
+        "hour": 0,
+        "minute": 30,
+        "second": 0,
+        "utc_offset_minutes": 540,
+        "payload_hex": "001E00050101010900",
+        "frame_hex": "11060009001E000501010109000CA4",
+        "utc_epoch": 1798731000.0
+      },
+      {
+        "year": 2026,
+        "month": 12,
+        "day": 31,
+        "hour": 23,
+        "minute": 59,
+        "second": 59,
+        "utc_offset_minutes": -480,
+        "payload_hex": "3B3B17041F0C000800",
+        "frame_hex": "110600093B3B17041F0C000800759C",
+        "utc_epoch": 1798790399.0
+      },
+      {
+        "year": 2028,
+        "month": 2,
+        "day": 29,
+        "hour": 12,
+        "minute": 0,
+        "second": 0,
+        "utc_offset_minutes": 60,
+        "payload_hex": "00000C021D02010100",
+        "frame_hex": "1106000900000C021D0201010097D5",
+        "utc_epoch": 1835434800.0
+      }
+    ],
+    "port_frames": [
+      {
+        "name": "ble_c1_34w",
+        "frame_hex": "AA06003F00C90011015501000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000500000000000001EA",
+        "total_watts": 34.1,
+        "warnings": [],
+        "ports": [
+          {
+            "record": 0,
+            "short": "C1",
+            "volts": 20.1,
+            "amps": 1.7,
+            "watts": 34.1,
+            "flag": 1,
+            "extra_byte": 5,
+            "state": "active",
+            "protocol_name": "PD"
+          },
+          {
+            "record": 1,
+            "short": "C2",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 2,
+            "short": "C3",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 3,
+            "short": "C4",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 4,
+            "short": "C5",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 5,
+            "short": "C6",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 6,
+            "short": "A",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 7,
+            "short": "DC",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          }
+        ]
+      },
+      {
+        "name": "c3_20v",
+        "frame_hex": "AA06003F000000000000000000000000000000C8000800A0010000000000000000000000000000000000000000000000000000000000000000000000000005000000008636",
+        "total_watts": 16.0,
+        "warnings": [],
+        "ports": [
+          {
+            "record": 0,
+            "short": "C1",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 1,
+            "short": "C2",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 2,
+            "short": "C3",
+            "volts": 20.0,
+            "amps": 0.8,
+            "watts": 16.0,
+            "flag": 1,
+            "extra_byte": 5,
+            "state": "active",
+            "protocol_name": "PD"
+          },
+          {
+            "record": 3,
+            "short": "C4",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 4,
+            "short": "C5",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 5,
+            "short": "C6",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 6,
+            "short": "A",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 7,
+            "short": "DC",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          }
+        ]
+      },
+      {
+        "name": "short_56",
+        "frame_hex": "AA06003800C9000800A001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000534",
+        "total_watts": 16.0,
+        "warnings": [
+          "unexpected payload length 56 (expected 63)"
+        ],
+        "ports": [
+          {
+            "record": 0,
+            "short": "C1",
+            "volts": 20.1,
+            "amps": 0.8,
+            "watts": 16.0,
+            "flag": 1,
+            "extra_byte": null,
+            "state": "active",
+            "protocol_name": null
+          },
+          {
+            "record": 1,
+            "short": "C2",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          },
+          {
+            "record": 2,
+            "short": "C3",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          },
+          {
+            "record": 3,
+            "short": "C4",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          },
+          {
+            "record": 4,
+            "short": "C5",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          },
+          {
+            "record": 5,
+            "short": "C6",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          },
+          {
+            "record": 6,
+            "short": "A",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          },
+          {
+            "record": 7,
+            "short": "DC",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          }
+        ]
+      },
+      {
+        "name": "long_70",
+        "frame_hex": "AA06004600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000176B",
+        "total_watts": 0.0,
+        "warnings": [
+          "unexpected payload length 70 (expected 63)"
+        ],
+        "ports": [
+          {
+            "record": 0,
+            "short": "C1",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 1,
+            "short": "C2",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 2,
+            "short": "C3",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 3,
+            "short": "C4",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 4,
+            "short": "C5",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 5,
+            "short": "C6",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 6,
+            "short": "A",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": 0,
+            "state": "off",
+            "protocol_name": "None"
+          },
+          {
+            "record": 7,
+            "short": "DC",
+            "volts": 0.0,
+            "amps": 0.0,
+            "watts": 0.0,
+            "flag": 0,
+            "extra_byte": null,
+            "state": "off",
+            "protocol_name": null
+          }
+        ]
+      }
+    ],
+    "state_frames": [
+      {
+        "name": "thermal_captured",
+        "frame_hex": "AA010056003A3C0501000000000000000000000000000000000000000000000000000000000000000000000001010046434134424406423136413535343942363631433431303733314434353145333146323037464341344244473D",
+        "mcu_version": 58,
+        "brightness": 60,
+        "sleep_time": 5,
+        "mode_code": 1,
+        "mode_label": "Thermal-Safe",
+        "mode_detail": "",
+        "screensaver": {
+          "enabled": true,
+          "time_24h": true,
+          "clock_style": 0,
+          "wallpaper": "FCA4BD",
+          "stored": [
+            "B16A55",
+            "49B661",
+            "C41073",
+            "1D451E",
+            "31F207",
+            "FCA4BD"
+          ],
+          "block_hex": "010100464341344244"
+        }
+      },
+      {
+        "name": "priority_no_wp",
+        "frame_hex": "AA01003E003A500A030500000000000000000000000000000000000000000000000000000000000000000000000001FFFFFFFFFFFF02464341344244314434353145CB4E",
+        "mcu_version": 58,
+        "brightness": 80,
+        "sleep_time": 10,
+        "mode_code": 3,
+        "mode_label": "Priority",
+        "mode_detail": "priority ports: C1, C3",
+        "screensaver": {
+          "enabled": false,
+          "time_24h": false,
+          "clock_style": 1,
+          "wallpaper": "FFFFFF",
+          "stored": [
+            "FCA4BD",
+            "1D451E"
+          ],
+          "block_hex": "000001FFFFFFFFFFFF"
+        }
+      }
+    ],
+    "brightness_frames": {
+      "80": "1101000150D853",
+      "100": "1101000164D984",
+      "20": "1101000114D860",
+      "40": "1101000128D871",
+      "60": "110100013CD87E"
+    },
+    "sleep_frames": {
+      "0": "1102000100D82B",
+      "1": "110200010119EB",
+      "5": "11020001051828",
+      "10": "110200010A582C",
+      "30": "110200011E5823"
+    },
+    "screensaver_frame": "1105000901010031443435314511F6",
+    "factory_reset_frame": "1103000100D9D7",
+    "advert": {
+      "mfr_hex": "0101030002C0FFEE1234560015AABB",
+      "decoded": {
+        "broadcast_version": 1,
+        "comm_version": 1,
+        "product_id": "030002",
+        "x783": true,
+        "mac": "C0:FF:EE:12:34:56",
+        "byte13_unknown": 0,
+        "flags": 21,
+        "requires_encryption": true,
+        "supports_ctkd": false,
+        "device_status": "classic BT connected",
+        "supports_spp": true,
+        "extra_hex": "aabb",
+        "raw_hex": "0101030002c0ffee1234560015aabb"
+      },
+      "identify_is_target": true,
+      "identify_reasons": [
+        "UGREEN product 030002",
+        "embedded MAC"
+      ]
+    }
+  },
+  "port_state": {
+    "planned_gap_session": {
+      "start": 0.0,
+      "end": 3608.0,
+      "partial": true,
+      "energy_wh": 0.075,
+      "peak_w": 40.0,
+      "measured_s": 9.0,
+      "unmeasured_s": 3600.0,
+      "unobserved_s": 3600.0,
+      "incomplete": true,
+      "average_w": 30.0,
+      "end_reason": "output stopped",
+      "energy_text": "≥ 0.07 Wh measured"
+    },
+    "low_res_sequence": [
+      "low",
+      "lowres",
+      "lowres",
+      "lowres",
+      "lowres",
+      "lowres"
+    ],
+    "low_res_session": {
+      "energy_wh": 0.0006944444444444445,
+      "resolution_wh": 0.00125,
+      "low_res_s": 9.0,
+      "approximate": true
+    },
+    "durations": {
+      "0": "0 s",
+      "45": "45 s",
+      "60": "1 min",
+      "125": "2 min 05 s",
+      "600": "10 min",
+      "3665": "1 h 01 min"
+    },
+    "energies": {
+      "0.0": "0.00 Wh",
+      "0.345": "0.34 Wh",
+      "9.99": "9.99 Wh",
+      "10.0": "10.0 Wh",
+      "142.37": "142.4 Wh"
+    }
+  },
+  "history": {
+    "t": [
+      0.0,
+      2.0,
+      4.0,
+      6.0,
+      25.0,
+      27.0,
+      29.0
+    ],
+    "y": [
+      10.0,
+      20.0,
+      30.0,
+      40.0,
+      100.0,
+      110.0,
+      120.0
+    ],
+    "max_dt": 10.0,
+    "window_s": 5.0,
+    "with_gaps_t": [
+      0.0,
+      2.0,
+      4.0,
+      6.0,
+      15.5,
+      25.0,
+      27.0,
+      29.0
+    ],
+    "with_gaps_y": [
+      10.0,
+      20.0,
+      30.0,
+      40.0,
+      null,
+      100.0,
+      110.0,
+      120.0
+    ],
+    "rolling_mean": [
+      10.0,
+      15.0,
+      20.0,
+      30.0,
+      null,
+      100.0,
+      105.0,
+      110.0
+    ]
+  },
+  "timezone_schedule": {
+    "dst_zones": {
+      "America/New_York": [
+        {
+          "date": "2026-03-08",
+          "minute": 120,
+          "instant": 1772953200.0,
+          "local": "2026-03-08T03:00:00",
+          "utc_offset_minutes": -240
+        },
+        {
+          "date": "2026-03-08",
+          "minute": 150,
+          "instant": 1772955000.0,
+          "local": "2026-03-08T03:30:00",
+          "utc_offset_minutes": -240
+        },
+        {
+          "date": "2026-11-01",
+          "minute": 90,
+          "instant": 1793511000.0,
+          "local": "2026-11-01T01:30:00",
+          "utc_offset_minutes": -240
+        },
+        {
+          "date": "2026-07-01",
+          "minute": 720,
+          "instant": 1782921600.0,
+          "local": "2026-07-01T12:00:00",
+          "utc_offset_minutes": -240
+        },
+        {
+          "date": "2026-12-01",
+          "minute": 720,
+          "instant": 1796144400.0,
+          "local": "2026-12-01T12:00:00",
+          "utc_offset_minutes": -300
+        }
+      ],
+      "Europe/Berlin": [
+        {
+          "date": "2026-03-29",
+          "minute": 150,
+          "instant": 1774747800.0,
+          "local": "2026-03-29T03:30:00",
+          "utc_offset_minutes": 120
+        },
+        {
+          "date": "2026-10-25",
+          "minute": 150,
+          "instant": 1792888200.0,
+          "local": "2026-10-25T02:30:00",
+          "utc_offset_minutes": 120
+        },
+        {
+          "date": "2026-07-01",
+          "minute": 720,
+          "instant": 1782900000.0,
+          "local": "2026-07-01T12:00:00",
+          "utc_offset_minutes": 120
+        },
+        {
+          "date": "2026-12-01",
+          "minute": 720,
+          "instant": 1796122800.0,
+          "local": "2026-12-01T12:00:00",
+          "utc_offset_minutes": 60
+        }
+      ],
+      "Asia/Tokyo": [
+        {
+          "date": "2026-06-20",
+          "minute": 64,
+          "instant": 1781885040.0,
+          "local": "2026-06-20T01:04:00",
+          "utc_offset_minutes": 540
+        },
+        {
+          "date": "2026-12-31",
+          "minute": 1410,
+          "instant": 1798727400.0,
+          "local": "2026-12-31T23:30:00",
+          "utc_offset_minutes": 540
+        }
+      ]
+    },
+    "raw_entries": [
+      {
+        "time": "09:00",
+        "level": 55
+      },
+      {
+        "time": "09:00",
+        "level": 71
+      },
+      {
+        "time": "06:30",
+        "level": 5
+      },
+      {
+        "time": "22:30",
+        "level": 120
+      },
+      {
+        "time": "bad",
+        "level": 60
+      },
+      {
+        "time": "25:00",
+        "level": 60
+      }
+    ],
+    "parsed_entries": [
+      {
+        "time": "06:30",
+        "level": 20
+      },
+      {
+        "time": "09:00",
+        "level": 80
+      },
+      {
+        "time": "22:30",
+        "level": 100
+      }
+    ]
+  },
+  "night_display": {
+    "window_checks": [
+      {
+        "t": 1781962140.0,
+        "night": false,
+        "next": 1781962200.0
+      },
+      {
+        "t": 1781962200.0,
+        "night": true,
+        "next": 1781991000.0
+      },
+      {
+        "t": 1781974800.0,
+        "night": true,
+        "next": 1781991000.0
+      },
+      {
+        "t": 1781990940.0,
+        "night": true,
+        "next": 1781991000.0
+      },
+      {
+        "t": 1781991000.0,
+        "night": false,
+        "next": 1782048600.0
+      }
+    ],
+    "sample_duty": {
+      "10_2230_0630": "about 48 min of screen light over the 8 h 00 min night (48 wakes, ≈10 % of the time; estimate)",
+      "15_2330_0630": "about 28 min of screen light over the 7 h 00 min night (28 wakes, ≈7 % of the time; estimate)",
+      "30_0000_0000": "about 48 min of screen light over the 24 h 00 min night (48 wakes, ≈3 % of the time; estimate)"
+    },
+    "clock_note_night": "It stays off tonight. Night display “Dim clock” shows the clock again from 22:30.",
+    "clock_note_day": "Night display “Dim clock” still shows the clock from 22:30 to 06:30."
+  },
+  "connectivity_logsafe_csv": {
+    "connectivity": {
+      "cloud_quiet": {
+        "state": "connected",
+        "detail": "readings paused at night · UGREEN answered 15 s ago",
+        "tone": "good"
+      },
+      "cloud_offline": {
+        "state": "charger_offline",
+        "detail": "UGREEN reports the charger offline",
+        "tone": "warn"
+      },
+      "cloud_dns": {
+        "state": "unavailable",
+        "detail": "UGREEN's server name could not be resolved",
+        "tone": "bad"
+      },
+      "internet_dns_online": {
+        "state": "service_down",
+        "detail": "Windows reports internet access, but UGREEN could not be reached (name lookup failed)",
+        "tone": "warn"
+      },
+      "explain_dns": "Cloud readings stopped: UGREEN's service is not reachable from this PC, although Windows reports internet access.",
+      "explain_offline": "Cloud readings stopped: UGREEN reports the charger offline (its own internet connection or cloud link).",
+      "ago_samples": {
+        "0": "0 s ago",
+        "42": "42 s ago",
+        "89": "89 s ago",
+        "90": "1 min ago",
+        "3599": "59 min ago",
+        "5400": "1 h 30 min ago",
+        "7320": "2 h 2 min ago"
+      }
+    },
+    "logsafe": {
+      "input": "GET https://api1.ugreeniot.com/path/img.jpg?Signature=abc123&Expires=999 Authorization: Bearer abc.def.ghi jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig123 user=owner@example.com mac=AA:BB:CC:DD:EE:FF hex=0123456789abcdef0123456789abcdef tok=SYNTH_SECRET_VALUE_999",
+      "remembered": {
+        "SYNTH_SECRET_VALUE_999": "iot-token"
+      },
+      "scrubbed": "GET https://api1.ugreeniot.com/path/img.jpg?<redacted> Authorization: Bearer <token> jwt=<jwt> user=<email> mac=<mac> hex=<hex> tok=<iot-token>"
+    },
+    "csv_header": [
+      "timestamp",
+      "total_W",
+      "mode",
+      "C1_V",
+      "C1_A",
+      "C1_W",
+      "C1_flag",
+      "C2_V",
+      "C2_A",
+      "C2_W",
+      "C2_flag",
+      "C3_V",
+      "C3_A",
+      "C3_W",
+      "C3_flag",
+      "C4_V",
+      "C4_A",
+      "C4_W",
+      "C4_flag",
+      "C5_V",
+      "C5_A",
+      "C5_W",
+      "C5_flag",
+      "C6_V",
+      "C6_A",
+      "C6_W",
+      "C6_flag",
+      "A_V",
+      "A_A",
+      "A_W",
+      "A_flag",
+      "DC_V",
+      "DC_A",
+      "DC_W",
+      "DC_flag",
+      "raw_frame"
+    ],
+    "csv_legacy_normalized": [
+      "timestamp",
+      "C4_V",
+      "C5_A",
+      "C6_W",
+      "DC_flag",
+      "raw_frame"
+    ]
+  }
+}

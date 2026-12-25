@@ -1,0 +1,352 @@
+import { KeyTarget, ThemePaletteData, TransportLabelData, TransportMarkData } from "common.slint";
+
+// The graph bitmap has an 8px gutter for the full endpoint and its halo.
+// Keep labels, the cursor and the tooltip native so moving a pointer never repaints the trace.
+export component PowerPlot inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <image> trace;
+    in property <[string]> ticks;
+    in property <[string]> times;
+    in property <string> message;
+    in property <float> target-x;
+    in property <float> target-y;
+    in property <string> tooltip;
+    in property <float> event-x;
+    in property <float> event-y;
+    in property <string> event-label;
+    /// How far above its reading the event label starts, so the trace never runs through it.
+    in property <length> event-lift: 28px;
+    /// Transport history: which transport supplied the readings, on the time axis of the graph.
+    in property <bool> show-strip: false;
+    in property <image> strip;
+    in property <[TransportLabelData]> strip-labels;
+    in property <[TransportMarkData]> strip-marks;
+    in property <string> strip-summary;
+    in property <float> strip-x;
+    in property <string> strip-text;
+    /// Readings can be inspected. A preview only shows them.
+    in property <bool> live: true;
+    callback inspect-strip(float);
+    callback inspect(float);
+    callback step(int);
+    private property <bool> pinned: false;
+    changed tooltip => { if (root.tooltip == "") { root.pinned = false; } }
+    private property <length> span: self.width - 16px;
+    private property <length> depth: self.height - 16px;
+    private property <length> guide: 8px + span * target-x;
+    private property <length> mark: 8px + depth * target-y;
+    for tick[i] in ticks : Rectangle {
+        x: 8px;
+        width: root.span;
+        height: 1px;
+        y: root.height - 8px - root.depth*i/max(1, root.ticks.length - 1);
+        background: pal.rule;
+        Text {
+            text: tick; x: -49px; y: -9px; height: 18px; width: 41px;
+            horizontal-alignment: right; vertical-alignment: center;
+            color: pal.quiet; font-size: 11.5px;
+        }
+    }
+    for stamp[i] in times : Text {
+        text: stamp;
+        x: 8px + root.span*i/max(1, root.times.length - 1) - (i == 0 ? 0px : i == root.times.length - 1 ? 60px : 30px);
+        y: root.height + (root.show-strip ? 12px : 1px); width: 60px;
+        horizontal-alignment: i == 0 ? left : i == root.times.length - 1 ? right : center;
+        color: pal.quiet; font-size: 11.5px;
+    }
+    Image { source: root.trace; width: parent.width; height: parent.height; image-fit: fill; }
+    if message != "" : Text {
+        text: root.message; color: pal.quiet; font-size: 13px;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    // Changes of transport: a badge in the free space above the graph, on top of the line in the trace
+    for m in root.strip-marks : Rectangle {
+        x: 8px + root.span * m.x; y: -1px; width: 0px; height: 0px;
+        Rectangle {
+            x: -7.5px; y: -7.5px; width: 15px; height: 15px; border-radius: 7.5px;
+            background: m.fill;
+            Path {
+                x: 3px; y: 3px; width: 9px; height: 9px;
+                viewbox-width: 9; viewbox-height: 9;
+                commands: "M1 2.8 H8 M6.1 0.9 L8 2.8 L6.1 4.7 M8 6.2 H1 M2.9 4.3 L1 6.2 L2.9 8.1";
+                stroke: pal.ink; stroke-width: 1.1px;
+            }
+        }
+        if m.text != "" : Text {
+            x: m.left ? -11px - self.width : 11px; y: -8px; height: 15px;
+            text: m.text; font-size: 10.5px; font-weight: 500; color: pal.ink;
+            vertical-alignment: center;
+        }
+    }
+    if tooltip == "" && event-label != "" : Rectangle {
+        x: 8px + root.span*event-x; y: 8px + root.depth*event-y;
+        width: 1px; height: 1px;
+        Rectangle { width: 1px; height: root.event-lift; y: -4px - root.event-lift; background: pal.quiet; }
+        Rectangle { width: 8px; height: 8px; x: -4px; y: -4px; border-radius: 4px;
+            background: pal.surface; border-width: 1.6px; border-color: pal.live; }
+        Text { text: root.event-label; font-size: 11.5px; color: pal.quiet; font-weight: 500;
+            x: -72px; y: -24px - root.event-lift; width: 144px; horizontal-alignment: center; }
+    }
+    if tooltip != "" : Rectangle {
+        x: root.guide; y: 8px; width: 1px; height: root.depth; background: pal.quiet;
+        Rectangle { x: -5px; y: root.mark - 13px; width: 10px; height: 10px;
+            border-radius: 5px; border-width: 2px; border-color: pal.surface; background: pal.live; }
+    }
+    if tooltip != "" : Rectangle {
+        width: tip.preferred-width + 24px;
+        height: tip.preferred-height + 20px;
+        x: clamp(root.guide + self.width + 14px < root.width ? root.guide + 14px : root.guide - self.width - 14px, 0px, root.width - self.width);
+        y: clamp(root.mark - self.height/2, -4px, max(-4px,root.height - self.height));
+        border-radius: 10px; background: pal.glass; border-color: pal.rule; border-width: 1px;
+        tip := Text {
+            x: 12px; y: 10px;
+            text: root.tooltip; font-size: root.depth < 150px ? 11px : 12px; font-weight: 500; color: pal.ink;
+        }
+    }
+    keys := FocusScope {
+        enabled: root.live;
+        accessible-role: AccessibleRole.slider;
+        accessible-label: "Inspect power readings";
+        accessible-value: root.tooltip;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                root.pinned = true;
+                root.step(e.text == Key.LeftArrow ? -1 : 1);
+                return accept;
+            }
+            if (e.text == Key.Escape) { root.pinned = false; root.inspect(-1); return accept; }
+            return reject;
+        }
+        changed has-focus => { if (!self.has-focus) { root.pinned = false; root.inspect(-1); } }
+        TouchArea {
+            enabled: root.live;
+            // The badges above the graph belong to it
+            y: root.strip-marks.length > 0 ? -9px : 0px;
+            height: parent.height - self.y;
+            mouse-cursor: root.live ? crosshair : default;
+            moved => { if (!root.pinned || self.pressed) { root.inspect(clamp((self.mouse-x - 8px)/root.span, 0, 1)); } }
+            changed has-hover => { if (!self.has-hover && !root.pinned) { root.inspect(-1); } }
+            clicked => {
+                keys.focus();
+                root.pinned = !root.pinned;
+                root.inspect(root.pinned ? clamp((self.mouse-x - 8px)/root.span, 0, 1) : -1);
+            }
+        }
+    }
+    // Uses the free space between the graph and its times, so the graph keeps its size
+    if show-strip : Rectangle {
+        y: root.height - 2px; height: 12px;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Transport history. " + root.strip-summary;
+        Image { width: parent.width; height: parent.height; source: root.strip; image-fit: fill; }
+        for l in root.strip-labels : Text {
+            x: 8px + root.span * l.x; width: root.span * l.width; height: parent.height;
+            text: l.text; font-size: 9.5px; font-weight: 500; color: pal.ink;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        TouchArea {
+            enabled: root.live;
+            mouse-cursor: root.live ? help : default;
+            moved => { root.inspect-strip(clamp((self.mouse-x - 8px)/root.span, 0, 1)); }
+            changed mouse-x => { if (self.has-hover) { root.inspect-strip(clamp((self.mouse-x - 8px)/root.span, 0, 1)); } }
+            changed has-hover => { root.inspect-strip(self.has-hover ? clamp((self.mouse-x - 8px)/root.span, 0, 1) : -1); }
+        }
+    }
+    if show-strip && strip-text != "" : Rectangle {
+        x: 8px + root.span * strip-x; y: root.height - 5px; width: 1px; height: 15px; background: pal.ink;
+        Rectangle {
+            width: strip-tip.preferred-width + 24px;
+            height: strip-tip.preferred-height + 16px;
+            x: clamp(-self.width/2, -parent.x, root.width - parent.x - self.width);
+            y: -self.height - 5px;
+            border-radius: 10px; background: pal.glass; border-color: pal.rule; border-width: 1px;
+            strip-tip := Text {
+                x: 12px; y: 8px;
+                text: root.strip-text; font-size: root.depth < 150px ? 11px : 12px; font-weight: 500; color: pal.ink;
+            }
+        }
+    }
+}
+
+export component BrightnessControl inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <int> value;
+    in property <bool> enabled;
+    in property <bool> known;
+    callback commit(int);
+    private property <int> preview: 20;
+    private property <int> displayed: slider.pressed && enabled ? preview : value;
+    opacity: enabled ? 1 : 0.65;
+    height: 32px;
+    HorizontalLayout {
+        spacing: 12px;
+        Path {
+            width: 18px; height: 18px; y: 7px;
+            viewbox-width: 24; viewbox-height: 24;
+            commands: "M17 12a5 5 0 1 1 -10 0a5 5 0 1 1 10 0 M12 1v3 M12 20v3 M1 12h3 M20 12h3 M4.2 4.2l2.1 2.1 M17.7 17.7l2.1 2.1 M4.2 19.8l2.1 -2.1 M17.7 6.3l2.1 -2.1";
+            stroke: pal.quiet; stroke-width: 1.5px;
+        }
+        FocusScope {
+            horizontal-stretch: 1;
+            accessible-role: AccessibleRole.slider; accessible-label: "Charger brightness";
+            accessible-value: root.displayed + "%";
+            enabled: root.enabled;
+            key-pressed(e) => {
+                if (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                    if (root.enabled) { root.commit(clamp(root.value + (e.text == Key.LeftArrow ? -20 : 20), 20, 100)); }
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                y: 14px; height: 4px; border-radius: 2px; background: pal.track;
+                Rectangle {
+                    x: 0px; width: root.known ? 7px + (parent.width - 14px)*clamp((root.displayed - 20)/80,0,1) : 0px;
+                    height: 4px; border-radius: 2px; background: pal.accent;
+                    if root.known : Rectangle {
+                        width: 14px; height: 14px; x: parent.width - 7px; y: -5px;
+                        border-radius: 7px; background: pal.ink; border-width: 1px; border-color: pal.surface;
+                    }
+                }
+            }
+            slider := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                moved => { if (self.pressed) { root.preview = clamp(round((self.mouse-x - 7px)/(self.width - 14px)*4),0,4)*20 + 20; } }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { root.preview = clamp(round((self.mouse-x - 7px)/(self.width - 14px)*4),0,4)*20 + 20; }
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.enabled) {
+                        root.commit(clamp(round((self.mouse-x - 7px)/(self.width - 14px)*4),0,4)*20 + 20);
+                    }
+                }
+            }
+        }
+        Text {
+            width: 37px; text: root.known ? root.displayed + "%" : "—";
+            horizontal-alignment: right; vertical-alignment: center;
+            color: pal.ink; font-size: 13px; font-weight: 500;
+        }
+    }
+}
+
+export component Chevron inherits Path {
+    in property <color> ink;
+    width: 11px; height: 6px;
+    commands: "M0 0 L5.5 5.5 L11 0";
+    viewbox-width: 11; viewbox-height: 6;
+    stroke-width: 1.4px; stroke: ink;
+}
+
+/// Space that takes up spare height, up to a limit. The cards of the right column are built from these:
+/// they grow with the window only as far as their content still belongs together.
+export component Air inherits Rectangle {
+    in property <length> least;
+    in property <length> most;
+    min-height: least;
+    preferred-height: least;
+    max-height: most;
+    vertical-stretch: 1;
+}
+
+/// One fact: a quiet label and its value.
+export component FactRow inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> label;
+    in property <string> value;
+    /// Slightly larger type for a wide column.
+    in property <bool> large;
+    min-height: 18px;
+    preferred-height: 18px;
+    max-height: 36px;
+    vertical-stretch: 1;
+    accessible-role: AccessibleRole.text;
+    accessible-label: label + ": " + value;
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: root.label; font-size: root.large ? 13px : 12px; color: pal.quiet; vertical-alignment: center; }
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.value; font-size: root.large ? 13px : 12px; font-weight: 500; color: pal.ink;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+        }
+    }
+}
+
+/// The large reading with its note, and the average and peak of the range.
+export component PowerReadout inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <string> number;
+    in property <bool> has-unit;
+    in property <color> unit-colour;
+    in property <string> note;
+    in property <string> average;
+    in property <string> peak;
+    Rectangle {
+        horizontal-stretch: 1;
+        HorizontalLayout {
+            height: root.height - 27px;
+            alignment: start; spacing: 6px;
+            Text {
+                text: root.number;
+                color: pal.ink;
+                font-size: !root.has-unit ? 36px : root.height - 48px;
+                letter-spacing: -2px;
+                font-weight: 500; vertical-alignment: center;
+            }
+            if root.has-unit : Text {
+                height: root.height - 27px; y: (root.height - 27px)*0.18;
+                text: "W"; font-size: (root.height - 48px)*0.46;
+                color: root.unit-colour;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            x: 0px; y: root.height - 24px; height: 20px; width: parent.width;
+            text: root.note; color: pal.quiet; font-size: 13px;
+        }
+    }
+    for stat in [{key:"Average",val:root.average},{key:"Peak",val:root.peak}] : VerticalLayout {
+        alignment: center; spacing: 4px;
+        Text { text: stat.key; font-size: 13px; color: pal.quiet; }
+        Text { text: stat.val; font-size: 20px; font-weight: 500; color: pal.ink; }
+    }
+}
+
+/// Why a palette does not change the graph of a single port, and the way back.
+export component PortColourNotice inherits VerticalLayout {
+    in property <ThemePaletteData> pal;
+    in property <color> swatch;
+    in property <string> title;
+    in property <bool> keyboard: false;
+    callback back();
+    spacing: 6px;
+    Rectangle { height: 1px; background: pal.rule; }
+    HorizontalLayout {
+        height: 20px; spacing: 8px;
+        Rectangle {
+            width: 12px; height: 12px; y: 4px; border-radius: 3px;
+            background: root.swatch;
+        }
+        Text {
+            text: root.title + " selected"; color: pal.ink; font-size: 12px; font-weight: 600;
+            vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+        }
+    }
+    Text {
+        text: "Its graph uses the colour assigned to the port. Palettes apply to All ports.";
+        color: pal.quiet; font-size: 11px; wrap: word-wrap;
+    }
+    Rectangle {
+        height: 28px; border-radius: 7px;
+        background: all-btn.has-hover ? pal.rule : transparent;
+        accessible-role: button;
+        accessible-label: all-text.text;
+        accessible-action-default => { root.back(); }
+        all-text := Text {
+            x: 0px; height: 100%; text: "Return to All ports"; color: pal.accent; font-size: 12px; font-weight: 500;
+            vertical-alignment: center;
+        }
+        all-btn := TouchArea { mouse-cursor: pointer; clicked => { root.back(); } }
+        if root.keyboard : KeyTarget { ring: pal.ink; activated => { root.back(); } }
+    }
+}

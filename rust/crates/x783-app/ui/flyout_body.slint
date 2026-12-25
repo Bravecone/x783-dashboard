@@ -1,0 +1,364 @@
+// Everything inside the Quick Flyout. The Flyout window and the preview of the Appearance workspace use this
+// same component, so the preview cannot drift from the real one.
+import {
+    ChargingModeCard, FlyoutIconButton, KeyTarget, NexodePortTile, PortTileData, SimulatedBadge, ThemePaletteData,
+} from "common.slint";
+import { FlyoutHero } from "flyout_hero.slint";
+
+export component FlyoutBody inherits VerticalLayout {
+    in property <bool> dark: true;
+    in property <ThemePaletteData> pal;
+    in property <image> brand-icon;
+    in property <bool> pinned: false;
+    in property <int> selected-port: -1;
+    in property <int> health: 5;
+    in property <bool> has-device-state: false;
+    in property <string> dev-badge: "";
+    in property <bool> simulated: false;
+    in property <string> simulation-name;
+    in property <int> viz-style: 1;
+    in property <image> theme-swatch;
+    in property <int> history-window: 1;
+    in property <int> y-scale-mode: 0;
+    in property <string> viz-y-max-text;
+    in property <string> viz-peak-text;
+    in property <string> hero-watts-num;
+    in property <bool> hero-has-unit;
+    in property <color> hero-unit-accent;
+    in property <string> metric1-val;
+    in property <string> metric2-val;
+    in property <string> hero-note;
+    in property <string> transport-pill-text;
+    in property <string> reading-age;
+    in property <string> graph-message;
+    in property <string> selected-summary-text;
+    in property <string> display-summary-text;
+    in property <int> active-mode: 0;
+    in property <int> confirm-mode: -1;
+    in property <string> confirm-mode-name;
+    in property <string> mode-status-text;
+    in property <bool> mode-busy: false;
+    in property <bool> mode-write-allowed: false;
+    in property <[PortTileData]> ports;
+    in property <image> viz-image;
+    in property <bool> transport-strip: false;
+    in property <length> strip-x0;
+    in property <length> strip-w;
+    in property <string> transport-summary;
+    /// Reachable with Tab. Off in the preview, whose controls do nothing.
+    in property <bool> keyboard: true;
+
+    out property <length> plot-w: hero.plot-w;
+    out property <length> plot-h: hero.plot-h;
+    out property <float> strip-at: hero.strip-at;
+    // Anchors for the tooltips of the window
+    out property <bool> pin-hovered: pin-btn.hovered;
+    out property <bool> dash-hovered: dash-btn.hovered;
+    out property <bool> dash-labelled: dash-btn.labelled;
+    out property <bool> close-hovered: close-btn.hovered;
+    out property <bool> theme-hovered: hero.theme-hovered;
+    out property <bool> scale-hovered: hero.scale-hovered;
+    out property <Point> pin-at: pin-btn.absolute-position;
+    out property <Point> theme-tip: { x: hero.absolute-position.x + hero.theme-tip-x, y: hero.absolute-position.y + hero.theme-tip-y };
+    out property <Point> scale-tip: { x: hero.absolute-position.x + hero.scale-tip-x, y: hero.absolute-position.y + hero.scale-tip-y };
+    out property <Point> strip-tip: { x: hero.absolute-position.x + hero.strip-tip-x, y: hero.absolute-position.y + hero.strip-tip-y };
+    /// Where the row of port tiles is, for the preview.
+    out property <length> ports-y: port-row.absolute-position.y - root.absolute-position.y;
+    out property <length> ports-h: port-row.height;
+    /// And the charging modes, which the preview marks as out of use.
+    out property <length> mode-y: mode-card.absolute-position.y - root.absolute-position.y;
+    out property <length> mode-h: mode-card.height;
+
+    callback open-dashboard(int);
+    callback hide-flyout();
+    callback toggle-pin();
+    callback select-port(int);
+    callback set-viz-style(int);
+    callback cycle-theme();
+    callback set-history-window(int);
+    callback set-y-scale-mode(int);
+    callback viz-viewport-changed();
+    callback request-mode(int);
+    callback confirm-mode-apply();
+    callback cancel-mode-apply();
+    callback toggle-connect();
+
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 7px;
+
+        // 1. Charger name and window buttons
+        HorizontalLayout {
+            height: 32px;
+            alignment: space-between;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 7px;
+                alignment: start;
+
+                // The application icon chosen under Appearance, as in the Dashboard
+                Image {
+                    width: 24px; height: 24px; y: 4px;
+                    source: root.brand-icon; image-fit: contain;
+                }
+
+                VerticalLayout {
+                    spacing: 0px;
+                    alignment: center;
+                    Text {
+                        text: "Nexode Pro";
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: pal.ink;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: rating.preferred-height;
+                        // Wider than its column on purpose: the name of a scenario runs on below the badge
+                        rating := Text {
+                            x: 0px;
+                            text: root.simulated ? "300 W · " + root.simulation-name : "300 W";
+                            font-size: 10px;
+                            color: pal.quiet;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if simulated : SimulatedBadge { y: 4px; dark: root.dark; } // above the name of the scenario
+                if dev-badge != "" && !simulated : Rectangle {
+                    height: 16px;
+                    y: 8px;
+                    border-radius: 4px;
+                    background: dark ? #2b2112 : #fef3c7;
+                    border-width: 1px;
+                    border-color: dark ? #92540d : #f59e0b;
+                    HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        Text {
+                            text: "DEV";
+                            font-size: 8.5px;
+                            font-weight: 700;
+                            color: dark ? #fcd34d : #b45309;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: end;
+
+                pin-btn := FlyoutIconButton {
+                    y: 2px;
+                    pal: root.pal;
+                    dark: root.dark;
+                    icon-kind: root.pinned ? 1 : 0;
+                    active: root.pinned;
+                    tip: root.pinned ? "Unpin flyout" : "Pin flyout open";
+                    clicked => { root.toggle-pin(); }
+                }
+
+                dash-btn := FlyoutIconButton {
+                    y: 2px;
+                    pal: root.pal;
+                    dark: root.dark;
+                    icon-kind: 2;
+                    label: root.width >= 398px ? "Dashboard" : "";
+                    tip: "Open Dashboard";
+                    clicked => { root.open-dashboard(0); }
+                }
+
+                close-btn := FlyoutIconButton {
+                    y: 2px;
+                    pal: root.pal;
+                    dark: root.dark;
+                    icon-kind: 3;
+                    danger: true;
+                    tip: "Close (Esc)";
+                    clicked => { root.hide-flyout(); }
+                }
+            }
+        }
+
+        // 2. Power card, shared with the Appearance preview
+        hero := FlyoutHero {
+            vertical-stretch: 1; grows: true; keyboard: root.keyboard;
+            dark: root.dark; pal: root.pal; health: root.health;
+            selected-port: root.selected-port; viz-style: root.viz-style;
+            history-window: root.history-window; y-scale-mode: root.y-scale-mode;
+            viz-y-max-text: root.viz-y-max-text; viz-peak-text: root.viz-peak-text;
+            hero-watts-num: root.hero-watts-num; hero-has-unit: root.hero-has-unit;
+            metric1-val: root.metric1-val;
+            metric2-val: root.metric2-val;
+            transport-pill-text: root.transport-pill-text; reading-age: root.reading-age;
+            theme-swatch: root.theme-swatch; hero-unit-accent: root.hero-unit-accent;
+            hero-note: root.hero-note; graph-message: root.graph-message;
+            viz-image: root.viz-image;
+            show-strip: root.transport-strip; strip-x0: root.strip-x0; strip-w: root.strip-w;
+            strip-summary: root.transport-summary;
+            set-viz-style(i) => { root.set-viz-style(i); }
+            cycle-theme => { root.cycle-theme(); }
+            set-history-window(i) => { root.set-history-window(i); }
+            set-y-scale-mode(i) => { root.set-y-scale-mode(i); }
+            viz-viewport-changed => { root.viz-viewport-changed(); }
+            connect => { root.toggle-connect(); }
+        }
+
+        // 3. Ports in one row, with the session or the selected port below
+        Rectangle {
+            vertical-stretch: 0;
+            border-radius: 14px;
+            background: pal.surface;
+            border-width: 1px;
+            border-color: pal.rule;
+
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 16px;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Ports";
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: pal.ink;
+                        vertical-alignment: center;
+                    }
+                    if root.selected-port >= 0 : Text {
+                        text: "Show all ports";
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        color: rst-ta.has-hover ? pal.ink : pal.accent;
+                        vertical-alignment: center;
+                        rst-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-port(-1); }
+                        }
+                    }
+                }
+
+                port-row := HorizontalLayout {
+                    spacing: 2px;
+                    for idx in [0, 1, 2, 3, 4, 5, 6, 7] : NexodePortTile {
+                        horizontal-stretch: 1;
+                        port: root.ports[idx];
+                        pal: root.pal;
+                        dark: root.dark;
+                        selected: root.selected-port == idx;
+                        health: root.health;
+                        mode: (root.viz-style == 2 || root.viz-style == 4) ? 1 : 0;
+                        compact: true;
+                        keyboard: root.keyboard;
+                        clicked => { root.select-port(idx); }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    Text {
+                        text: root.selected-summary-text;
+                        font-size: 10.5px;
+                        color: root.selected-port >= 0 ? pal.ink : pal.quiet;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // 4. Charging Mode Quick Selector
+        mode-card := ChargingModeCard {
+            dark: root.dark;
+            pal: root.pal;
+            health: root.health;
+            has-state: root.has-device-state;
+            active-mode: root.active-mode;
+            confirm-mode: root.confirm-mode;
+            confirm-mode-name: root.confirm-mode-name;
+            mode-status-text: root.mode-status-text;
+            mode-busy: root.mode-busy;
+            mode-write-allowed: root.mode-write-allowed;
+            compact: true;
+            keyboard: root.keyboard;
+            request-mode(m) => { root.request-mode(m); }
+            confirm-mode-apply => { root.confirm-mode-apply(); }
+            cancel-mode-apply => { root.cancel-mode-apply(); }
+        }
+
+        // 5. Display summary and links to the pages that change it
+        Rectangle {
+            height: 28px;
+            border-radius: 10px;
+            background: pal.surface;
+            border-width: 1px;
+            border-color: pal.rule;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Display";
+                        font-size: 10.5px;
+                        color: pal.quiet;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.display-summary-text;
+                        font-size: 10.5px;
+                        font-weight: 500;
+                        color: pal.ink;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 9px;
+                    Text {
+                        text: "Appearance";
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        color: app-ta.has-hover ? pal.ink : pal.accent;
+                        vertical-alignment: center;
+                        app-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-dashboard(1); }
+                        }
+                        if root.keyboard : KeyTarget { ring: pal.accent; ring-radius: 4px; activated => { root.open-dashboard(1); } }
+                    }
+                    Text {
+                        text: "Display & Night";
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        color: disp-ta.has-hover ? pal.ink : pal.accent;
+                        vertical-alignment: center;
+                        disp-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-dashboard(2); }
+                        }
+                        if root.keyboard : KeyTarget { ring: pal.accent; ring-radius: 4px; activated => { root.open-dashboard(2); } }
+                    }
+                }
+            }
+        }
+}

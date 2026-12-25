@@ -1,0 +1,54 @@
+[package]
+name = "x783-app"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Native Windows Rust + Slint (software-only) Concept D Dashboard for UGREEN Nexode Pro 300W (X783)"
+
+[lib]
+name = "x783_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "x783-app"
+path = "src/main.rs"
+
+[features]
+default = ["software-only"]
+# Development telemetry simulator in a release build (see build.rs). Never enable it for distribution.
+simulator = []
+software-only = [
+    "slint/renderer-software",
+    "slint/backend-winit",
+    "slint/system-tray",
+    "slint/accessibility",
+    "slint/unstable-winit-030",
+]
+
+[dependencies]
+hex.workspace = true
+image.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+slint.workspace = true
+tempfile.workspace = true
+tiny-skia.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+x783-ble.workspace = true
+x783-cloud.workspace = true
+x783-core.workspace = true
+x783-onboarding.workspace = true
+x783-protocol.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
