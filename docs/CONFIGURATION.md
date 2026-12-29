@@ -1,40 +1,46 @@
 # Configuration
 
-Everything is set in the app. Nothing has to be edited by hand.
+All user settings are managed inside the application; no configuration files need to be edited by hand.
 
 ## First start
-| | Needs | Good to know |
+
+| Option | Requirements | Good to know |
 |---|---|---|
-| **Bluetooth** | A charger in range, and no phone connected to it | No account, no Internet |
-| **UGREEN Cloud** | Your UGREEN account; the charger already registered to it | Readings about every 10 seconds. Bluetooth is not used |
-| **Set up a new charger** | A charger that belongs to no account, a UGREEN account, its Wi-Fi name and password | Also needs a value from the official UGREEN CONNECT app package. The app downloads the package from UGREEN **when you ask it to**, or reads a file you choose, checks its signature, keeps only that value (encrypted) and deletes the package |
+| **UGREEN Cloud** (existing charger) | Your UGREEN account and internet access; charger already registered to that account | Readings arrive about every 10 seconds. Bluetooth is not used for monitoring. |
+| **Local Bluetooth** | A Bluetooth LE adapter in range and no phone connected to the charger | No account and no internet access required. |
+| **Set up a new or reset charger** | An unregistered or factory-reset X783, Bluetooth LE, a UGREEN account and the target Wi-Fi credentials | Also requires a compatibility value from the official UGREEN CONNECT app package. When requested, the app downloads the package from UGREEN (or imports a file you choose), verifies its signature, stores only that value encrypted locally and deletes the package. |
 
-UGREEN allows one app session per account: signing in on a phone ends the session on the PC, and the other way round. Monitoring goes on.
+UGREEN allows one app-style session per account: signing in on a phone ends the PC's account session, and vice versa. Ongoing Cloud monitoring continues unaffected.
 
-## Off until you switch it on
-Daily brightness schedule, night display, dimming at night, charging mode changes (one switch each for Bluetooth and Cloud), CSV recording, start with Windows.
+## Optional features (off by default)
 
-Schedule and night are carried out by the app, not by the charger. **It has to be running and connected**; the tray icon is enough.
-What applies when: [Schedule and night](display-night-studio/1-BEHAVIOUR.md).
+Daily brightness schedule, night display, night dimming, charging-mode changes (separate opt-in switches for Bluetooth and Cloud), CSV recording and *Start with Windows* are all off until you enable them.
+
+Schedules and night mode are executed by X783 Dashboard, not by the charger itself. **The application must be running and connected**; leaving it in the system tray is sufficient. For precedence and restoration rules, see [Schedule and night](display-night-studio/1-BEHAVIOUR.md).
 
 ## Folders
-| | Installed copy | Development copy (inside the repository) |
+
+| Data | Portable application | Development copy (inside repository) |
 |---|---|---|
 | Settings and encrypted sessions | `%APPDATA%\UGREEN X783 Dashboard` | `%APPDATA%\UGREEN X783 Dashboard\dev` |
-| Logs, picture cache | `%LOCALAPPDATA%\UGREEN X783 Dashboard` | `%LOCALAPPDATA%\UGREEN X783 Dashboard\dev` |
-| CSV files | `Documents\UGREEN X783 Telemetry` | `Documents\UGREEN X783 Telemetry (development)` |
+| Logs and picture cache | `%LOCALAPPDATA%\UGREEN X783 Dashboard` | `%LOCALAPPDATA%\UGREEN X783 Dashboard\dev` |
+| Telemetry CSV files (optional) | `Documents\UGREEN X783 Telemetry` | `Documents\UGREEN X783 Telemetry (development)` |
 
-The encrypted files can only be read by the same Windows user on the same PC. After moving to another PC, sign in again.
+Encrypted session files use Windows DPAPI and can only be read by the same Windows user on the same PC. If you move to another PC, sign in again.
 
-## Command line
-| Option | |
+Because settings live in your Windows user profile rather than beside `x783-app.exe`, replacing the portable folder during an update preserves your configuration. If *Start with Windows* is enabled, turn it off before moving the program folder and turn it back on afterwards.
+
+## Command-line options
+
+| Option | Purpose |
 |---|---|
-| `--view flyout\|dashboard\|tray` | What to show at the start |
-| `--tab overview\|appearance\|display\|devices\|system` | Page of the dashboard |
-| `--theme dark\|light` | |
-| `--settings-dir <folder>` | Another folder for settings and logs |
-| `--no-autoconnect`, `--minimized` | |
-| `--self-test <folder>` | Checks the program without a window or connection, and writes a report |
-| `--demo <scenario>`, `--sim-speed 1..240` | Simulator, only in builds that contain it: `idle`, `single`, `multi`, `near-capacity`, `dynamic`, `trickle`, `plug-unplug`, `irregular`, `connection-loss`, `overnight` and others |
-| `--bench-live`, `--production-settings`, `--quit-after` | For development, only in builds with the simulator. Other builds refuse them |
-| `--version` | |
+| `--view flyout\|dashboard\|tray` | Choose what opens at startup |
+| `--tab overview\|appearance\|display\|devices\|system` | Select the initial dashboard workspace |
+| `--theme dark\|light` | Override the initial theme |
+| `--settings-dir <folder>` | Store settings and logs in a custom folder |
+| `--no-autoconnect` | Start without connecting automatically |
+| `--minimized` | Start minimised |
+| `--self-test <folder>` | Run headless integrity checks without opening a window or connecting to hardware, and write a report |
+| `--version` | Print the application version and exit |
+
+*Developer-only simulator and benchmarking flags (`--demo`, `--sim-speed`, `--bench-live`, `--production-settings`, `--quit-after`) are documented in [Building from source](BUILDING.md#developer-command-line-options).*

@@ -13,7 +13,7 @@ The project has **no licence yet**, so code contributions cannot be accepted at 
 * Say what a statement is based on: seen on the charger, confirmed by read-back, simulated, or assumed.
 
 ## Before you propose a change
-Run the checks in [Build and install](docs/BUILDING.md#checks). Add a test for every change of behaviour. For the interface, look at 100 % and 150 % scaling and the smallest window (920 x 620);
+Run the checks in [Building from source](docs/BUILDING.md#verification-and-tests). Add a test for every change of behaviour. For the interface, look at 100 % and 150 % scaling and the smallest window (920 x 620);
 `rust/tools/Capture-UIReview.ps1` makes pictures of all states without a charger.
 
 Security problems: [SECURITY.md](SECURITY.md), not a public issue.

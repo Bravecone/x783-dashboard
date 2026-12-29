@@ -1,16 +1,16 @@
 # Roadmap
 
-No dates are promised.
+No release dates are promised.
 
-| | State |
+| Area | State |
 |---|---|
-| Monitoring, Flyout, tray, setup | Done |
-| Appearance Studio, Display & Night Studio | Done |
-| Clear messages for every failure: what happened, why if it is known, and what to do | Done |
-| [Tests on the real charger](HARDWARE_STATUS.md) | Done, with a few cases left |
-| Portable ZIP with all licence texts, started on a Windows without developer tools | Prepared, not released |
-| Licence | Before a first release |
+| Live monitoring, system tray Flyout, setup wizard | Complete |
+| Appearance Studio, Display & Night Studio | Complete |
+| Actionable error and failure feedback | Complete |
+| [Hardware verification](HARDWARE_STATUS.md) | Core capabilities verified; a few end-to-end checks remain open |
+| Portable Windows ZIP packaging (no installer planned for initial release) | Prepared and verified on clean Windows; not released yet |
+| Project licence and release authorisation | Pending owner decision before first public release |
 
-Ideas, not decided: a summary of past nights that survives a restart, a richer export of recordings, other languages.
+Possible future enhancements (not scheduled): persistent overnight summaries across restarts, extended telemetry export formats, and additional interface languages.
 
-Not planned: other chargers, firmware updates, direct control of port power.
+Out of scope: other charger models, firmware updates and direct per-port power control.

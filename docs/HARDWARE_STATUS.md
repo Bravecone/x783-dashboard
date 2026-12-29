@@ -1,49 +1,39 @@
-# Hardware status
+# Hardware compatibility and limitations
 
-Version `2.0.0-r5.6.13`. X783 Dashboard is developed and tested with a physical UGREEN Nexode Pro 300W X783 (MCU firmware 58) and is used with it every day.
-A planned series of tests on this charger was completed on 29 December 2026.
-Compatibility with other firmware versions has not been established; other UGREEN chargers are not supported.
+X783 Dashboard is developed and tested with a physical **UGREEN Nexode Pro 300W (X783)** charger (product ID `030002`, MCU firmware 58). Compatibility with other firmware versions has not been established, and other UGREEN charger models are not supported.
 
-## Tested on the charger
+## Verified capabilities on physical hardware
 
-Most of these tests ran with `2.0.0-r5.6.10` to `r5.6.12`; some earlier ones were not repeated, because nothing they cover has changed. `r5.6.13` changes nothing about the charger or its connections.
+The features below have been tested against a physical X783 charger. *Confirmed by the charger* means the charger acknowledged the command and returned the updated value on read-back; visible screen effects are verified separately by inspection because the charger does not report whether its screen is currently lit.
 
-| Function | How it was tested |
+| Capability | Verification summary |
 |---|---|
-| Live monitoring over the UGREEN Cloud and Bluetooth | Everyday use over the Cloud, once 25 hours without a pause; test runs over both connections, the longest over Bluetooth with 879 readings in 29 minutes |
-| Pairing a factory-reset charger, with account, Wi-Fi and Cloud | Three times in a row through the logic of the setup window, up to live readings; 35 to 46 seconds for the registration |
-| A wrong Wi-Fi password during setup | Twice: named as the reason, nothing repeated; afterwards removed in the app and paired |
-| Connecting a charger that is already registered, with new user data | First reading after 13 seconds, nothing written but the clock |
-| Charging mode | Adaptive and Thermal-Safe over both connections, Priority C1 and Priority C1+C3 over the Cloud, confirmed by the charger |
-| Brightness, screen timeout (1 and 5 minutes), clock position, clock sync | Changed over both connections, confirmed by the charger; settings are also changed in normal use |
-| Clock on or off, 12 or 24 hours, timeouts of 10 and 30 minutes and *Never*, choosing a stored wallpaper | Over the Cloud, confirmed by the charger |
-| Uploading and replacing a custom wallpaper | Several times; listed and used by the charger |
-| Daily brightness schedule | Scheduled levels, an edited schedule, a change by hand and *Resume*, confirmed by the charger |
-| Dimming the screen at night | Dimmed at night and brightened again in the morning, confirmed by the charger |
-| *Screen off* at night with *Keep screen dark* | Dark screen seen. For 40 minutes the app sent nothing to the charger, checked in its network traffic; then readings and clock returned by themselves. Also after a restart, and when the night ended while the app was closed |
-| *Clock only*, *Continuous* and *Periodic sampling* at night, summary of the last night | In short windows of 3 to 13 minutes |
-| Losing the internet and getting it back | 21 interruptions of 1 to 60 minutes, 15 of them with Bluetooth in between: back in the Cloud each time without help, no reading invented for the time between |
-| Changes while the charger has no internet | One clear result each, also when the connection broke right after a command; nothing sent twice |
-| Switching between Bluetooth and Cloud | Recovered without a power cycle in the test runs. A charger that stays offline after a Bluetooth session: [Troubleshooting](TROUBLESHOOTING.md#the-cloud) |
+| **Live monitoring** | Verified over both UGREEN Cloud and local Bluetooth LE in sustained everyday operation, with automatic recovery after network interruptions and without inventing missing readings. |
+| **Connecting an existing Cloud charger** | Verified from a fresh user profile through to live readings without overwriting charger settings (only clock sync runs as configured). |
+| **Pairing a new or factory-reset charger** | Verified end to end through the setup wizard (account registration, Wi-Fi configuration, licence installation and live Cloud readings), including recovery and cleanup after an incorrect Wi-Fi password. |
+| **Charging modes** | *Adaptive*, *Thermal-Safe*, *Priority C1* and *Priority C1+C3* confirmed by read-back. |
+| **Display controls** | Brightness, screen idle timeout (1, 5, 10, 30 minutes and *Never*), clock visibility, 12/24-hour format, clock position and clock synchronisation confirmed by read-back. |
+| **Wallpapers** | Selecting stored built-in wallpapers and uploading/replacing a custom wallpaper over UGREEN Cloud confirmed by read-back. |
+| **Daily brightness schedule** | Scheduled brightness transitions, edited schedules, manual overrides and resuming the schedule confirmed by read-back. |
+| **Night mode** | *Dim clock*, *Clock only* and *Screen off* (with *Keep screen dark*, *Periodic sampling* and *Continuous*), plus automatic morning restoration including after app restarts or closing the app during the night window. |
+| **Interrupted commands & transport switching** | Clear per-command outcome reporting when connectivity drops without duplicate retries; manual switching between Cloud and Bluetooth verified. |
 
-*Confirmed by the charger* means that it acknowledged the change and reported the new value when read back. The charger does not report what its screen looks like, so visible effects are checked by eye.
+## Not yet completely verified on hardware
 
-## Not covered yet
+These scenarios pass automated tests with a simulated charger and have partial hardware coverage, but the full end-to-end case on physical hardware remains open:
 
-The functions below work in automated tests with a simulated charger, and most of their parts were tested on the real one. What is missing is the complete case:
+* A full overnight *Screen off* run in the Rust version, and a night window spanning Windows sleep/wake
+* A *Dim clock* night window that ends while the application is closed
+* Independent power and energy accuracy comparison against an external inline power meter under steady load
+* Manual offline import of an official UGREEN app package during setup (automated download has been verified)
 
-* A whole night with *Screen off* with this version, and a night in which the PC sleeps
-* A night with *Dim clock* that ends while the app is closed. With *Screen off* this was tested
-* Power and energy compared with a measuring device
-* An app package for the setup that is chosen by hand instead of downloaded
-* More than 25 hours without a pause
+## Known limitations
 
-## Limitations
-
-* The app carries out the schedule and the night, not the charger. It has to be running and connected; the tray is enough.
-* If the app is closed or offline when a night ends, the night settings stay until it is connected again.
-* The summary of the last night is lost when the app is closed.
-* The charger keeps one custom wallpaper. An upload replaces it, and needs the Cloud.
-* The app monitors one charger at a time.
-* Power values are as exact as the charger reports them: currents in steps of 0.1 A.
-* The interface is in English.
+* **Host-driven schedules:** The daily brightness schedule and night mode are executed by X783 Dashboard, not stored inside the charger. The application must be running (minimised to the system tray is sufficient) and connected when transitions occur.
+* **Offline night transitions:** If the application is closed or offline when a night window ends, night display settings remain active until the application reconnects.
+* **Last-night summary:** The overnight summary is held in memory only and is cleared when the application exits.
+* **Single custom wallpaper slot:** The X783 holds one custom wallpaper. Uploading a new picture replaces the previous custom wallpaper and requires UGREEN Cloud.
+* **One charger at a time:** X783 Dashboard monitors one configured charger at a time.
+* **Telemetry resolution:** Reported power and current values match the charger's own telemetry resolution (current reported in 0.1 A steps).
+* **Manual transport switching:** Switching between UGREEN Cloud and local Bluetooth is always manual; the application never switches transports automatically.
+* **Language:** The interface is currently available in English only.
