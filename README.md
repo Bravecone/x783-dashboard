@@ -34,7 +34,7 @@ An unofficial native Windows desktop application for the **UGREEN Nexode Pro 300
 * **Guided setup** — Connect a charger already registered to your UGREEN account, connect directly over Bluetooth without an account, or pair a new or factory-reset charger to Wi-Fi.
 * **Optional CSV recording** — Save daily telemetry logs locally with no cloud dependency.
 
-Every setting change is sent once and read back from the charger. The application only marks a setting as active after the charger confirms it.
+Setting-changing commands are sent once, with acknowledgement and read-back where supported. Unconfirmed changes are reported as such.
 
 ## Getting started
 
@@ -64,7 +64,7 @@ X783 Dashboard supports both ways of reaching the charger. You choose the mode i
 | **Custom wallpaper upload** | Not available (Cloud required) | Supported |
 | **Night *Keep screen dark*** | Supported | Supported |
 
-* **Session note:** Signing in on the official UGREEN mobile app revokes the PC's account sign-in (ongoing Cloud monitoring is unaffected), and simultaneous Cloud monitoring from two dashboards or integrations on the same account is not supported on current evidence. Passwords are never stored; sessions are encrypted for your Windows user with DPAPI.
+* **Session note:** Signing in on the official UGREEN mobile app has been observed to invalidate the dashboard’s account session while active Cloud monitoring continued. Simultaneous Cloud monitoring from multiple dashboards or integrations on the same account is not supported on current evidence. Passwords are never stored; sessions are encrypted for your Windows user with DPAPI.
 * **Bluetooth discovery while online:** While the X783 is online in UGREEN Cloud, it normally stops advertising over Bluetooth, and it accepts only one Bluetooth connection at a time. See [Troubleshooting](docs/TROUBLESHOOTING.md) if the charger is not detected.
 
 ## Selected screenshots
@@ -169,9 +169,15 @@ X783 Dashboard did not begin as a disposable prototype: it grew into a full-feat
 
 ## Licence
 
-**No licence has been chosen yet. Until a `LICENSE` file is added, all rights are reserved**: the source may be read here, but there is no permission to use, modify or distribute it.
+X783 Dashboard’s original source code is licensed under the [MIT License](LICENSE.txt).
 
-Third-party components carry their own licences; see [Third-party notices](THIRD_PARTY_NOTICES.md). Portable packages bundle the full component licence texts in `LICENSES.txt`.
+Copyright (c) 2026 Bravecone. Originally developed and maintained by [Bravecone](https://github.com/Bravecone).
+
+You are welcome to use, modify and redistribute the project under the MIT terms. Credit in derivative projects and their documentation is appreciated.
+
+Third-party components retain their own licences, including Slint under its separate royalty-free licence; see [Third-party notices](THIRD_PARTY_NOTICES.md). Portable packages include the project licence (`LICENSE.txt`) and component licence texts (`LICENSES.txt`).
+
+[<img src="https://github.com/slint-ui/slint/raw/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="120">](https://slint.dev)
 
 ## Independent, unofficial application notice
 

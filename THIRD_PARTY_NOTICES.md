@@ -5,7 +5,7 @@ This repository contains no source code of others. Cargo downloads the component
 
 ## Slint
 The interface uses [Slint](https://slint.dev), Copyright © SixtyFPS GmbH. It is offered under GPL-3.0-only, the *Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0* or a commercial licence.
-Which of them applies depends on the licence of this project, which has not been chosen yet. The royalty-free licence requires a visible attribution to Slint in the program or on its web page; the app shows it on the *System* page.
+X783 Dashboard’s original source is licensed under the [MIT License](LICENSE.txt). For desktop distribution, Slint is used under the [Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0](https://slint.dev/legal/royalty-free/2.0/), not under the project’s MIT licence. Distribution must satisfy Slint’s separate attribution conditions: the AboutSlint widget in an accessible About view (or splash screen if no About view exists), or the official attribution badge on a public web page. The application includes Slint acknowledgement in *System → About*, and the README displays the attribution badge. Preserve the upstream notices and verify the applicable attribution requirement before distributing a binary.
 
 ## ugreen_connect
 The shape of the requests to the UGREEN Cloud follows [ugreen_connect](https://github.com/s1mptom/ugreen_connect) 0.25.5, a Home Assistant integration, checked against own observations. No file was copied. Its notice, in case a part counts as derived from it:

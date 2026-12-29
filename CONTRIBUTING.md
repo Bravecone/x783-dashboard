@@ -1,6 +1,6 @@
 # Contributing
 
-The project has **no licence yet**, so code contributions cannot be accepted at the moment. Reports of problems are welcome.
+Bug reports and code contributions are welcome. By submitting a code contribution, you agree to license it under the project’s [MIT License](LICENSE.txt). Submit only work you have the right to contribute. Third-party material remains subject to its original licence.
 
 ## Rules
 * **Never send unverified commands to a charger.** A new command needs evidence of the exact bytes, an acknowledgement and a read-back, on hardware you own. Firmware updates and commands that change port power directly are out of scope.
