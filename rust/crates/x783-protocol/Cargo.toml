@@ -2,6 +2,7 @@
 name = "x783-protocol"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 description = "UGREEN Nexode Pro 300W (X783) binary protocol codec, allow-listed command builders, and BLE advertisement decoder"
 

@@ -2,6 +2,7 @@
 name = "x783-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 description = "Native Windows Rust + Slint (software-only) Concept D Dashboard for UGREEN Nexode Pro 300W (X783)"
 

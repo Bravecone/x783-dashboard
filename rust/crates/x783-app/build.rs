@@ -39,6 +39,7 @@ fn program_details() {
         .set("ProductName", "X783 Dashboard")
         .set("FileDescription", "X783 Dashboard (unofficial)")
         .set("CompanyName", "X783 Dashboard Project")
+        .set("LegalCopyright", "Copyright (c) 2026 Bravecone. MIT License.")
         .set("OriginalFilename", "x783-app.exe");
     if let Err(e) = res.compile() {
         println!("cargo::warning=no icon and version data in the program: {e}");

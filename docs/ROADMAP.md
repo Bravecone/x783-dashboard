@@ -9,7 +9,8 @@ No release dates are promised.
 | Actionable error and failure feedback | Complete |
 | [Hardware verification](HARDWARE_STATUS.md) | Core capabilities verified; a few end-to-end checks remain open |
 | Portable Windows ZIP packaging (no installer planned for initial release) | Prepared and verified on clean Windows; not released yet |
-| Project licence and release authorisation | Pending owner decision before first public release |
+| Project licence | [MIT](../LICENSE.txt) |
+| Release authorisation | Pending owner decision before first public release |
 
 Possible future enhancements (not scheduled): persistent overnight summaries across restarts, extended telemetry export formats, and additional interface languages.
 

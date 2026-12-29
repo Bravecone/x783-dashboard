@@ -40,7 +40,7 @@ foreach ($t in $texts) {
 if ($hits) { Remove-Item $exe; throw "The program still contains $hits private path(s) or name(s). It was deleted." }
 if ($texts | Where-Object { $_ -match '(?i)vcruntime\d+\.dll|msvcp\d+\.dll' }) { Remove-Item $exe; throw 'The program needs the Visual C++ runtime, which many PCs do not have. It was deleted.' }
 $info = (Get-Item $exe).VersionInfo
-if ($info.CompanyName -ne 'X783 Dashboard Project' -or -not $info.ProductVersion) { Remove-Item $exe; throw 'The program has no version data. It was deleted.' }
+if ($info.CompanyName -ne 'X783 Dashboard Project' -or -not $info.ProductVersion -or $info.LegalCopyright -notmatch 'Bravecone') { Remove-Item $exe; throw 'The program has no version data. It was deleted.' }
 foreach ($option in '--demo', '--sim-speed', '--bench-live', '--production-settings', '--quit-after') {
     $p = Start-Process $exe -ArgumentList $option, '1' -PassThru -WindowStyle Hidden
     if (-not $p.WaitForExit(10000)) { $p.Kill(); Remove-Item $exe; throw "The program started with $option. It was stopped and deleted." }

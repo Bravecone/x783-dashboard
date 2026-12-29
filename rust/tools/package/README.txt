@@ -45,5 +45,6 @@ The charger stays registered in your UGREEN account.
 
 
 LICENCE
-{LICENCE}
-The licences of the components are in LICENSES.txt.
+Copyright (c) 2026 Bravecone. Released under the MIT License, see LICENSE.txt.
+The components have their own licences, among them Slint under its royalty-free
+licence. Their texts are in LICENSES.txt.

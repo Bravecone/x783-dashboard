@@ -5,7 +5,7 @@
 .DESCRIPTION
     Run Build-Distribution.ps1 first. LICENSES.txt is made from the packages in rust\Cargo.lock that can be part of the program.
     The build fails if a component has neither a licence text of its own nor one of the common texts below it.
-    While the project has no LICENSE file, the ZIP is named "not-for-distribution".
+    LICENSE.txt of the project (MIT) goes in as well; without it there is no ZIP.
     Output: rust\target\package\. The same input gives the same ZIP. Nothing is installed, started or uploaded.
 #>
 param([string]$Exe, [string[]]$Forbidden = @())
@@ -15,6 +15,8 @@ $rust = Split-Path $PSScriptRoot; $repo = Split-Path $rust
 $target = 'x86_64-pc-windows-msvc'
 if (-not $Exe) { $Exe = "$rust\target\distribution\$target\release\x783-app.exe" }
 if (-not (Test-Path $Exe)) { throw 'There is no program. Run Build-Distribution.ps1 first.' }
+$licence = "$repo\LICENSE.txt"
+if (-not (Test-Path $licence)) { throw 'LICENSE.txt of the project is missing.' }
 $version = (Get-Item $Exe).VersionInfo.ProductVersion
 $source = [regex]::Match((Get-Content "$rust\crates\x783-app\src\buildinfo.rs" -Raw), 'APP_VERSION: &str = "([^"]+)"').Groups[1].Value
 if ($version -ne $source) { throw "The program is $version, the source is $source. Build it again." }
@@ -71,7 +73,7 @@ if ($connect -notmatch 'Permission is hereby granted') { throw 'The notice of ug
 $line = '=' * 78
 $o = [Text.StringBuilder]::new()
 $null = $o.Append("LICENCES OF THE COMPONENTS IN X783 DASHBOARD $version`n$line`n`n")
-$null = $o.Append("The program contains the components below. Where a component offers a choice of`nlicences, all of its texts are included. Nothing of UGREEN is included.`n`n")
+$null = $o.Append("The program contains the components below. Where a component offers a choice of`nlicences, all of its texts are included. Nothing of UGREEN is included.`n`nX783 Dashboard itself is under the MIT License, see LICENSE.txt. Slint is used under`nthe Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0.`n`n")
 foreach ($c in $components) { $null = $o.Append("  $($c.name) $($c.version)  [$(("$($c.license)" -replace '\s*/\s*', ' OR '))]`n") }
 $null = $o.Append("  Rust standard library, $(($rustc -split ' ')[1])  [MIT OR Apache-2.0], Copyright (c) The Rust Project Contributors`n")
 $null = $o.Append("`n`n$line`nugreen_connect`n$line`n`n$connect`n")
@@ -83,19 +85,17 @@ foreach ($f in $standard) { $null = $o.Append("`n`n$line`nRust standard library:
 foreach ($t in $texts.Values) { $null = $o.Append("`n`n$line`n$($t.of -join ', ')`n$line`n`n$($t.text)`n") }
 
 # ---------------------------------------------------------------- the ZIP
-$licence = "$repo\LICENSE"; $chosen = Test-Path $licence
 $readme = [IO.File]::ReadAllText("$PSScriptRoot\package\README.txt").Replace("`r`n", "`n").Replace('{VERSION}', $version)
-$readme = $readme.Replace('{LICENCE}', ($chosen ? 'The licence of the program is in LICENSE.txt.' : "No licence has been chosen yet: all rights reserved. This copy is a test and must`nnot be passed on."))
 if ($readme -match '\{[A-Z0-9]+\}') { throw 'README.txt has a place that was not filled in.' }
 $utf8 = [Text.UTF8Encoding]::new($false)
 $content = [ordered]@{ 'x783-app.exe' = [IO.File]::ReadAllBytes($Exe); 'README.txt' = $utf8.GetBytes($readme.Replace("`n", "`r`n")); 'LICENSES.txt' = $utf8.GetBytes($o.ToString().Replace("`n", "`r`n")) }
-if ($chosen) { $content['LICENSE.txt'] = $utf8.GetBytes([IO.File]::ReadAllText($licence).Replace("`r`n", "`n").Replace("`n", "`r`n")) }
+$content['LICENSE.txt'] = $utf8.GetBytes([IO.File]::ReadAllText($licence).Replace("`r`n", "`n").Replace("`n", "`r`n"))
 foreach ($n in 'README.txt', 'LICENSES.txt') {
     $text = $utf8.GetString($content[$n])
     foreach ($p in @($env:USERPROFILE, $env:COMPUTERNAME, $repo) + $Forbidden) { if ($p -and $p.Length -ge 4 -and $text.Contains($p, 'OrdinalIgnoreCase')) { throw "$n contains a private path or name." } }
 }
 $out = "$rust\target\package"; $null = New-Item -ItemType Directory -Force $out
-$name = "X783-Dashboard-$version" + ($chosen ? '' : '-not-for-distribution')
+$name = "X783-Dashboard-$version"
 $zip = "$out\$name.zip"
 $stream = [IO.File]::Create($zip)
 try {
@@ -121,5 +121,4 @@ $zipHash = (Get-FileHash $zip).Hash
 [IO.File]::WriteAllText("$zip.sha256", "$($zipHash.ToLower())  $name.zip`n", $utf8)
 "$($components.Count) components, $($texts.Count) different licence texts, $($without.Count) without a text of their own: $(($without | ForEach-Object { $_.name }) -join ', ')"
 if (-not $standard) { 'Note: this Rust installation has no copy of the texts of the standard library; the same two licences stand in the file at other components.' }
-if (-not $chosen) { 'The project has no LICENSE file. This ZIP is for tests only.' }
 "$zip`nSHA-256 $zipHash"

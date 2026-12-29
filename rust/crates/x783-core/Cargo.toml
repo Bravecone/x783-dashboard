@@ -2,6 +2,7 @@
 name = "x783-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 description = "Pure-Rust application core, state machines, persistence, DPAPI, and SQLite journal compatibility for UGREEN X783 Dashboard"
 

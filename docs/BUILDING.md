@@ -72,13 +72,13 @@ pwsh -File .\rust\tools\Build-Distribution.ps1
 
 This writes `rust\target\distribution\x86_64-pc-windows-msvc\release\x783-app.exe` and verifies that the simulator, developer options, local user paths and external VC++ runtime dependencies are absent.
 
-To assemble the portable Windows ZIP (with `README.txt`, `LICENSES.txt`, `LICENSE.txt` when present, and a `.sha256` checksum file) in `rust\target\package\`:
+To assemble the portable Windows ZIP (with `README.txt`, `LICENSES.txt`, `LICENSE.txt` and a `.sha256` checksum file) in `rust\target\package\`:
 
 ```powershell
 pwsh -File .\rust\tools\Build-Package.ps1
 ```
 
-While the repository has no `LICENSE` file, `Build-Package.ps1` appends `-not-for-distribution` to the archive name.
+The script stops if `LICENSE.txt` or the licence text of a component is missing. If you distribute a build, keep both licence files with it; Slint has attribution conditions of its own, see [Third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## Verification and tests
 

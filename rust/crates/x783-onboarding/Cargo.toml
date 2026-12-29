@@ -2,6 +2,7 @@
 name = "x783-onboarding"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 description = "Native Rust encrypted BLE provisioning, APK Signature Scheme v2 verifier, A08/A09 parsers, and append-only SQLite provisioning journal for UGREEN X783"
 
