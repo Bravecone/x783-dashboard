@@ -31,7 +31,7 @@ fn overview_controls_dispatch_at_desktop_size() {
     w.set_is_demo(true);
     w.set_has_device_state(true);
     w.set_health(0);
-    w.set_transport_pill_text("Cloud · Live".into());
+    w.set_transport_pill_text("Cloud".into());
     w.set_palette_swatches(slint::ModelRc::new(slint::VecModel::from(
         vec![slint::Image::default(); 4],
     )));
@@ -145,17 +145,18 @@ fn overview_controls_dispatch_at_desktop_size() {
         sw.set_size(PhysicalSize::new(width, height));
         let mut seen: Option<Vec<Rgb8Pixel>> = None;
         for (demo, health, pill) in [
-            (true, 0, "Cloud · 8 ms"),
-            (true, 0, "Cloud · 1240 ms"),
-            (false, 4, "Bluetooth · Reconnecting"),
-            (false, 5, "Not Set Up"),
-            (true, 2, "Cloud · Paused"),
+            (true, 0, ("Cloud", "")),
+            (true, 1, ("Cloud", "delayed")),
+            (false, 4, ("Bluetooth", "reconnecting")),
+            (false, 5, ("Not Set Up", "")),
+            (true, 2, ("Cloud", "paused")),
         ] {
             w.set_is_demo(demo);
             w.set_has_configured_charger(true);
             w.set_health(health);
-            w.set_transport_pill_text(pill.into());
-            w.set_transport_pill_short(pill.replace("Bluetooth", "BLE").into());
+            w.set_transport_pill_text(pill.0.into());
+            w.set_transport_pill_state(pill.1.into());
+            w.set_transport_pill_short(pill.0.replace("Bluetooth", "BLE").into());
             let mut px = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
             platform::update_timers_and_animations();
             sw.request_redraw();
@@ -170,7 +171,7 @@ fn overview_controls_dispatch_at_desktop_size() {
                 .collect();
             match &seen {
                 None => seen = Some(nav),
-                Some(first) => assert!(*first == nav, "navigation moved at {width} px with {pill}"),
+                Some(first) => assert!(*first == nav, "navigation moved at {width} px with {pill:?}"),
             }
         }
     }

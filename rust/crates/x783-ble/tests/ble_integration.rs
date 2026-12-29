@@ -1091,3 +1091,38 @@ async fn debug_factory_reset_requires_env_and_handles_reboot_race() {
     // Verify clean link stop.
     link.stop().await;
 }
+
+/// A connection asked for while the last one is still closing used to be forgotten: setup, and a quick click on
+/// Disconnect and Connect, left the charger disconnected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_asked_for_while_the_last_one_closes_is_made() {
+    let dir = TempDir::new().unwrap();
+    let radio = MockBleRadio::new(Arc::new(Mutex::new(FakeChargerState::default())));
+    for _ in 0..6 {
+        radio.push_scan_batch(vec![make_x783_advert(TARGET_MAC, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01])]);
+    }
+    let rt = tokio::runtime::Handle::current();
+    let (mut e, _rx) =
+        BleEngine::new(rt, dir.path(), radio.clone(), TARGET_MAC, true, RecentClockWrites::new(), fast_timing());
+    let connected = async |e: &BleEngine, n: usize| {
+        for _ in 0..400 {
+            if e.state() == ConnState::Connected && e.sessions_started() as usize >= n {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    };
+    e.connect();
+    assert!(connected(&e, 1).await);
+    let before = e.sessions_started() as usize;
+    e.disconnect(None);
+    e.connect();
+    assert!(connected(&e, before + 1).await, "the second connection was made");
+    e.disconnect(None);
+    e.connect();
+    e.disconnect(None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_ne!(e.state(), ConnState::Connected, "the last request counts");
+    assert!(e.shutdown(5.0, false));
+}

@@ -1,14 +1,15 @@
 //! What is captured. Every entry names one state on purpose; there is no product of all options.
 
-use slint::{ComponentHandle, ModelRc, VecModel};
-use x783_app::appearance::{ColourMapping, ColourTheme, GraphPalette, OverviewStyle, VizStyle};
+use slint::ComponentHandle;
+use x783_app::appearance::{TransportDisplay, ColourMapping, ColourTheme, GraphPalette, OverviewStyle, VizStyle};
 use x783_app::graphics::UiHealth;
-use x783_app::setup::SetupStep;
+use x783_app::setup::{self, Connection, FailureKind, FirstReading, Journey, SetupStep};
 use x783_app::sim::{SIM_ADDRESS, SIM_NAME, Scenario, WriteFault};
 use x783_app::state::{AppController, InventoryState, Surface as Asked};
 use x783_app::{
-    AccountDeviceData, DisplayNight, FullDashboardWindow, SetupBleDeviceData, SetupWifiNetworkData, SetupWizardWindow, Studio,
+    AccountDeviceData, DisplayNight, FullDashboardWindow, QuickFlyoutWindow, Studio,
 };
+use x783_ble::probe::ProbeResult;
 use x783_cloud::auth_broker::{AccountAuthSnapshot, AccountEndedReason};
 
 type Point = fn(f32, f32) -> (f32, f32);
@@ -83,9 +84,9 @@ pub struct Shot {
     pub prepare: Option<fn(&mut AppController)>,
     /// Values set on the window after the application's own, for states the simulator cannot reach
     pub dash: Option<fn(&FullDashboardWindow)>,
+    pub fly: Option<fn(&QuickFlyoutWindow)>,
     /// Section of the Display & Night page, and whether its technical details are open
     pub place: (i32, bool),
-    pub setup: Option<fn(&SetupWizardWindow)>,
     pub synthetic: bool,
     pub acts: &'static [Act],
     /// A sheet covers the page, so its margins say nothing
@@ -120,7 +121,7 @@ impl Shot {
             Surface::Dashboard(_) => ("system", "System", STANDARD, "standard"),
             Surface::Flyout => ("flyout", "Quick Flyout", FLYOUT, "standard"),
             Surface::TrayMenu => ("tray", "Context menu", (248.0, 404.0), "fixed"),
-            Surface::Setup => ("dialogs", "Setup window", (680.0, 620.0), "standard"),
+            Surface::Setup => ("dialogs", "Setup window", (720.0, 536.0), "standard"),
             Surface::TrayIcons(_) => ("tray", "Tray icon", (1312.0, 880.0), "sheet"),
         };
         Self {
@@ -146,8 +147,8 @@ impl Shot {
             strip: None,
             prepare: None,
             dash: None,
+            fly: None,
             place: (0, false),
-            setup: None,
             synthetic: false,
             acts: &[],
             overlay: false,
@@ -220,6 +221,11 @@ impl Shot {
         self.synthetic = true;
         self
     }
+    fn fly(mut self, f: fn(&QuickFlyoutWindow)) -> Self {
+        self.fly = Some(f);
+        self.synthetic = true;
+        self
+    }
     /// A section of the Display & Night page
     fn page(mut self, section: i32) -> Self {
         self.place.0 = section;
@@ -232,11 +238,6 @@ impl Shot {
     }
     fn details(mut self) -> Self {
         self.place.1 = true;
-        self
-    }
-    fn setup(mut self, f: fn(&SetupWizardWindow)) -> Self {
-        self.setup = Some(f);
-        self.synthetic = true;
         self
     }
     fn acts(mut self, a: &'static [Act]) -> Self {
@@ -666,6 +667,12 @@ fn display_night_matrix(scale: f32, max: (f32, f32)) -> Vec<Shot> {
             let labels = &mut c.settings.active_data.wallpaper_labels;
             labels.insert("D3M002".into(), "Mountains at sunset, second version".into());
         }),
+        dn("wallpapers-builtin", "Built-in wallpapers, nothing uploaded").page(3),
+        dn("wallpapers-mixed", "One picture on the PC, three illustrations").page(3).prepare(|c| {
+            let dir = c.paths.shared_lock_dir.join("wallpapers").join("030002");
+            std::fs::create_dir_all(&dir).unwrap();
+            image::imageops::rotate270(&synthetic_wallpaper()).save(dir.join("C41073.jpg")).unwrap();
+        }),
         sheet("sheet-fit", "Fit instead of Fill, no clock").prepare(|c| {
             choose_wallpaper(c);
             c.set_wallpaper_fit_mode(1);
@@ -786,8 +793,8 @@ fn distributed(w: &FullDashboardWindow) {
     w.set_simulator_available(false);
 }
 fn without_transport(c: &mut AppController) {
-    c.toggle_transport_history(Asked::Dashboard);
-    c.toggle_transport_history(Asked::Flyout);
+    c.set_overview_history(TransportDisplay::Never);
+    c.set_flyout_history(TransportDisplay::Never);
 }
 fn other_options(c: &mut AppController) {
     c.set_y_scale_mode(1);
@@ -797,6 +804,7 @@ fn other_options(c: &mut AppController) {
 
 fn charger(name: &str, n: u8, online: bool, configured: bool) -> AccountDeviceData {
     AccountDeviceData {
+        unfinished: false,
         name: name.into(),
         serial: format!("SIM-{n:04}").into(),
         address: if configured { SIM_ADDRESS.into() } else { format!("02:00:00:00:07:{n:02}").into() },
@@ -825,7 +833,6 @@ fn account(w: &FullDashboardWindow, signed_in: bool, ended: AccountEndedReason) 
         signed_in,
         region: "america".into(),
         email: "demo@example.com".into(),
-        masked_email: "d***@example.com".into(),
         account_tag: String::new(),
         ended,
         remaining_s: 7200.0,
@@ -860,25 +867,82 @@ fn banner(w: &FullDashboardWindow, kind: i32, title: &str, detail: &str) {
     w.set_recovery_banner_detail(detail.into());
 }
 
-fn near(name: &str, n: u8, rssi: &str, selected: bool) -> SetupBleDeviceData {
-    SetupBleDeviceData {
-        name: name.into(),
-        address: format!("02:00:00:00:07:{n:02}").into(),
-        rssi_text: rssi.into(),
-        detail_text: "BLE v3 kind 1".into(),
-        selected,
+const NEAR: [&str; 2] = ["02:00:00:00:07:83", "C0:FF:EE:00:00:84"];
+
+fn nearby(n: u8, rssi: i16) -> x783_protocol::FoundDevice {
+    let address = NEAR[n as usize].to_string();
+    x783_protocol::FoundDevice {
+        key: address.clone(),
+        address: address.clone(),
+        kind: x783_protocol::DeviceKind::X783,
+        name: None,
+        rssi: Some(rssi),
+        best_rssi: Some(rssi),
+        product_id: Some(0x030002),
+        embedded_mac: Some(address.clone()),
+        device_status: None,
+        first_seen: 0.0,
+        last_seen: 0.0,
+        count: 3,
+        addresses: vec![address],
     }
 }
-fn nearby(w: &SetupWizardWindow) {
-    w.set_ble_scanning(false);
-    w.set_ble_devices(ModelRc::new(VecModel::from(vec![
-        near("UGREEN X783", 83, "-48 dBm", true),
-        near("UGREEN X783", 84, "-77 dBm", false),
-    ])));
+
+fn in_account(name: &str, n: usize, online: bool) -> x783_cloud::AccountChargerEntry {
+    x783_cloud::AccountChargerEntry {
+        address: NEAR[n].into(),
+        iot_id: String::new(),
+        name: name.into(),
+        device_code: String::new(),
+        online: Some(online),
+    }
 }
 
-fn setup_at(c: &mut AppController, step: SetupStep) {
-    c.setup.step = step;
+/// The controller as it is on that page, with invented values.
+fn setup_at(c: &mut AppController, step: SetupStep, connection: Option<Connection>) {
+    let s = &mut c.setup;
+    s.open = true;
+    s.step = step;
+    s.journey = Some(Journey::NewCharger);
+    s.connection = connection;
+    s.found = vec![nearby(0, -52)];
+    s.selected_found = Some(0);
+    s.scan_done = true;
+    s.checked = Some((setup::simulated_check(NEAR[0]), "UGREEN X783".into()));
+    s.material = Some(x783_onboarding::FactorStatus { ready: false, unreadable: false, provenance: Default::default() });
+    s.done_name = "UGREEN X783".into();
+}
+
+fn setup_wifi(c: &mut AppController) {
+    setup_at(c, SetupStep::Wifi, Some(Connection::Cloud));
+    let net = |ssid: &str, rssi: i8, locked: bool| x783_onboarding::WifiNetwork { ssid: ssid.into(), rssi, locked };
+    c.setup.survey = Some(x783_onboarding::SurveyResult {
+        address: NEAR[0].into(),
+        mac: "020000000783".into(),
+        serial: String::new(),
+        networks: vec![
+            net("Example Home", -46, true),
+            net("Example Guest", -58, true),
+            net("Example Workshop", -79, false),
+            net("Example Garage", -84, true),
+        ],
+    });
+    c.setup.selected_wifi = Some(0);
+    c.setup.prefill_ssid = Some("Example Home".into());
+}
+
+fn setup_progress(c: &mut AppController, stages: [i32; 5], failure: Option<FailureKind>, error: &str) {
+    setup_at(c, SetupStep::Progress, Some(Connection::Cloud));
+    c.setup.provisioning_locked = failure.is_none();
+    c.setup.stages = stages;
+    c.setup.progress_text = "Installing the licence. The charger can take up to 90 seconds.".into();
+    c.setup.elapsed_s = 21.0;
+    c.setup.failure = failure;
+    c.setup.error_text = error.into();
+    if failure.is_some() {
+        c.setup.failure_code = "pre_bind_wifi_unavailable".into();
+        c.setup.report = "example".into();
+    }
 }
 
 // ------------------------------------------------------------------------------ the catalogue
@@ -1140,7 +1204,8 @@ pub fn all(scale: f32, max: (f32, f32)) -> Vec<Shot> {
         }).dash(|w| {
             signed_in(w);
             w.set_health(UiHealth::Unavailable as i32);
-            w.set_transport_pill_text("Cloud · Offline".into());
+            w.set_transport_pill_text("Cloud".into());
+            w.set_transport_pill_state("Offline".into());
             w.set_monitoring_status_text("Charger offline in UGREEN Cloud (session retained)".into());
             banner(w, 3, "Charger appears offline in UGREEN Cloud", "Your Cloud session is retained. Run a listen-only Bluetooth check to see if the charger is advertising nearby, or switch to Local Bluetooth.");
         }),
@@ -1307,44 +1372,105 @@ pub fn all(scale: f32, max: (f32, f32)) -> Vec<Shot> {
             c.signin_sheet_error = "UGREEN did not accept this e-mail address and password.".into();
         }),
         dialog(dv("sign-in", "Sign-in sheet, light").dash(signed_out), |c| c.signin_sheet_open = true).light(),
-        su("setup-1-welcome", "Setup: choose a connection").quick(),
-        su("setup-1-welcome", "Setup: choose a connection, light").light(),
-        su("setup-1-welcome", "Setup at its minimum size").size("minimum", (620.0, 556.0)),
-        su("setup-2-sign-in", "Setup: sign in").prepare(|c| setup_at(c, SetupStep::CloudSignIn)),
-        su("setup-3-cloud-list", "Setup: choose an account charger")
-            .prepare(|c| setup_at(c, SetupStep::PathACloudList))
-            .setup(|w| {
-                w.set_account_chargers(ModelRc::new(VecModel::from(vec![
-                    charger("Desk charger", 1, true, false),
-                    charger("Office charger", 2, false, false),
-                ])));
-            }),
-        su("setup-4-bluetooth", "Setup: local Bluetooth").prepare(|c| setup_at(c, SetupStep::PathBLocalBle)).setup(nearby),
-        su("setup-5-find", "Setup: find the charger")
-            .prepare(|c| setup_at(c, SetupStep::PathCScanAndMaterial))
-            .setup(nearby),
-        su("setup-6-wifi", "Setup: choose Wi-Fi").prepare(|c| setup_at(c, SetupStep::PathCWifiConfirm)).setup(wifi),
-        su("setup-6-wifi", "Setup: choose Wi-Fi at the minimum size")
-            .prepare(|c| setup_at(c, SetupStep::PathCWifiConfirm))
-            .setup(wifi)
-            .size("minimum", (620.0, 556.0)),
-        su("setup-7-progress", "Setup: in progress")
-            .prepare(|c| {
-                setup_at(c, SetupStep::PathCProgress);
-                c.setup.provisioning_locked = true;
-                c.setup.stage_states = [2, 2, 1, 0];
-                c.setup.progress_detail = "Installing the Cloud licence on the charger.".into();
-            })
-            .setup(|w| w.set_elapsed_text("21.4 s".into())),
-        su("setup-7-failed", "Setup: failed, can be retried").prepare(|c| {
-            setup_at(c, SetupStep::PathCProgress);
-            c.setup.stage_states = [2, 3, 0, 0];
-            c.setup.can_retry_wifi = true;
-            c.setup.error_text = "The charger did not join the Wi-Fi network. Check the password and try again.".into();
+        su("setup-1-start", "Setup: first page").quick(),
+        su("setup-1-start", "Setup: Bluetooth chosen, light").light().prepare(|c| c.setup.journey = Some(Journey::Bluetooth)),
+        su("setup-1-start", "Setup at its minimum size, earlier registration open").size("minimum", (600.0, 460.0)).prepare(|c| {
+            c.setup.journey = Some(Journey::NewCharger);
+            c.pending_journal_banner = true;
         }),
-        su("setup-8-done", "Setup: finished").prepare(|c| {
-            setup_at(c, SetupStep::Done);
-            c.setup.done_detail = "Live readings arrive over UGREEN Cloud.".into();
+        su("setup-2-sign-in", "Setup: sign in").prepare(|c| {
+            c.setup.journey = Some(Journey::Account);
+            c.setup.step = SetupStep::SignIn;
+        }),
+        su("setup-2-sign-in", "Setup: sign in refused, light").light().prepare(|c| {
+            c.setup.journey = Some(Journey::Account);
+            c.setup.step = SetupStep::SignIn;
+            c.setup.error_text = "The sign-in did not succeed: UGREEN did not accept this e-mail address and password.".into();
+        }),
+        su("setup-3-account", "Setup: chargers of the account").prepare(|c| {
+            c.setup.journey = Some(Journey::Account);
+            c.setup.step = SetupStep::AccountList;
+            c.setup.account_chargers = vec![in_account("Desk charger", 0, true), in_account("Office charger", 1, false)];
+            c.setup.selected_account = Some(1);
+        }),
+        su("setup-4-search", "Setup: listening").prepare(|c| {
+            setup_at(c, SetupStep::Find, None);
+            c.setup.checked = None;
+            c.setup.found.clear();
+            c.setup.scanning = true;
+        }),
+        su("setup-4-none", "Setup: nothing heard").prepare(|c| {
+            setup_at(c, SetupStep::Find, None);
+            c.setup.checked = None;
+            c.setup.found.clear();
+            c.setup.selected_found = None;
+        }),
+        su("setup-4-two", "Setup: two chargers nearby").prepare(|c| {
+            setup_at(c, SetupStep::Find, None);
+            c.setup.checked = None;
+            c.setup.found = vec![nearby(0, -52), nearby(1, -79)];
+            c.setup.selected_found = None;
+        }),
+        su("setup-4-checked", "Setup: charger checked").prepare(|c| setup_at(c, SetupStep::Find, None)).quick(),
+        su("setup-5-connection", "Setup: nothing chosen yet").prepare(|c| setup_at(c, SetupStep::Connection, None)).quick(),
+        su("setup-5-connection", "Setup: Bluetooth chosen, light")
+            .light()
+            .prepare(|c| setup_at(c, SetupStep::Connection, Some(Connection::Bluetooth))),
+        su("setup-5-connection", "Setup: Cloud chosen at the minimum size")
+            .size("minimum", (600.0, 460.0))
+            .prepare(|c| setup_at(c, SetupStep::Connection, Some(Connection::Cloud))),
+        su("setup-6-prepare", "Setup: what a registration needs")
+            .prepare(|c| setup_at(c, SetupStep::Prepare, Some(Connection::Cloud)))
+            .quick(),
+        su("setup-6-prepare", "Setup: download under way, light").light().prepare(|c| {
+            setup_at(c, SetupStep::Prepare, Some(Connection::Cloud));
+            c.setup.material_busy = true;
+            c.setup.material_progress = 0.42;
+            c.setup.material_text = "Downloading: 34 of 80 MB".into();
+        }),
+        su("setup-6-listed", "Setup: already in the account, offline").prepare(|c| {
+            setup_at(c, SetupStep::Prepare, Some(Connection::Cloud));
+            c.setup.account_chargers = vec![in_account("Desk charger", 0, false)];
+        }),
+        su("setup-6-again", "Setup: registered by this PC before").prepare(|c| {
+            setup_at(c, SetupStep::Prepare, Some(Connection::Cloud));
+            c.setup.material.as_mut().unwrap().ready = true;
+            c.setup.reset_needed = true;
+        }),
+        su("setup-7-wifi", "Setup: Wi-Fi for the charger").prepare(setup_wifi).quick(),
+        su("setup-7-wifi", "Setup: Wi-Fi at the minimum size, light").light().size("minimum", (600.0, 460.0)).prepare(setup_wifi),
+        su("setup-8-progress", "Setup: registration under way").prepare(|c| setup_progress(c, [2, 2, 2, 1, 0], None, "")).quick(),
+        su("setup-8-before", "Setup: stopped before anything was sent").prepare(|c| {
+            let why = "The charger cannot see that Wi-Fi network any more.";
+            setup_progress(c, [3, 0, 0, 0, 0], Some(FailureKind::NotAttempted), why);
+        }),
+        su("setup-8-half", "Setup: stopped half way, light").light().prepare(|c| {
+            let why = "The charger reported a wrong Wi-Fi password.";
+            setup_progress(c, [2, 2, 3, 0, 0], Some(FailureKind::WifiFailed), why);
+        }),
+        su("setup-8-written", "Setup: not confirmed yet").prepare(|c| {
+            let why = "The charger is registered, but UGREEN does not report it online yet.";
+            setup_progress(c, [2, 2, 2, 2, 3], Some(FailureKind::ConfirmationPending), why);
+        }),
+        su("setup-8-licence", "Setup: licence not confirmed").prepare(|c| {
+            let why = "The charger answered a setup step with an error (licence answer 05).";
+            setup_progress(c, [2, 2, 2, 3, 0], Some(FailureKind::LicenceUnclear), why);
+        }),
+        su("setup-8-unknown", "Setup: result not known").prepare(|c| {
+            setup_progress(c, [3, 0, 0, 0, 0], Some(FailureKind::Unknown), "Windows did not release the Bluetooth connection to the charger.");
+        }),
+        su("setup-4-bluetooth", "Setup: checked, Bluetooth chosen on the first page").prepare(|c| {
+            setup_at(c, SetupStep::Find, Some(Connection::Bluetooth));
+            c.setup.journey = Some(Journey::Bluetooth);
+        }),
+        su("setup-9-waiting", "Setup: waiting for the first reading").prepare(|c| setup_at(c, SetupStep::Done, Some(Connection::Bluetooth))),
+        su("setup-9-connected", "Setup: first reading received").quick().prepare(|c| {
+            setup_at(c, SetupStep::Done, Some(Connection::Bluetooth));
+            c.setup.first_reading = FirstReading::Received;
+        }),
+        su("setup-9-overdue", "Setup: no reading yet, light").light().prepare(|c| {
+            setup_at(c, SetupStep::Done, Some(Connection::Cloud));
+            c.setup.first_reading = FirstReading::Overdue;
         }),
 
         // ---------------------------------------------------------------- Transport history
@@ -1355,10 +1481,18 @@ pub fn all(scale: f32, max: (f32, f32)) -> Vec<Shot> {
         ov("transport-switch-sunset", "Sunset palette").scene(S::ProviderSwitch, 100.0, Live).graph(OverviewStyle::Line, Sunset),
         ov("transport-switch-spectrum", "Spectrum palette").scene(S::ProviderSwitch, 100.0, Live).graph(Bars, Spectrum),
         ov("transport-switch-hidden", "Transport history hidden").scene(S::ProviderSwitch, 100.0, Live)
-            .prepare(|c| c.appearance.overview_transport = false),
+            .prepare(|c| c.appearance.set_overview_history(TransportDisplay::Never)),
         ov("transport-switch-hover", "Change explained").scene(S::ProviderSwitch, 100.0, Live).strip(0.6735),
         ov("transport-switch-inspector", "Reading that completed a change").scene(S::ProviderSwitch, 100.0, Live).scrub(0.6735),
         ov("transport-switch-1m", "One minute").scene(S::ProviderSwitch, 25.0, Live).history(0),
+        ov("transport-left", "The change has left the range: no history").scene(S::ProviderSwitch, 100.0, Live).history(0),
+        ov("transport-stable", "Nothing changed: no history").scene(S::MultiPort, 100.0, Live),
+        ov("transport-always", "Nothing changed, history always shown").scene(S::MultiPort, 100.0, Live)
+            .prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
+        ov("transport-failed-always", "Failed switch, history always shown").scene(S::FailedSwitch, 20.0, Live)
+            .prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
+        ov("transport-loss-now", "Connection lost and not back").scene(S::LinkLoss, 100.0, Connecting),
+        dv("transport-changed", "The last change of transport").scene(S::ProviderSwitch, 100.0, Live).quick(),
         ov("transport-gaps", "Switching with missing readings").scene(S::SwitchWithGaps, 100.0, Live).quick(),
         ov("transport-gaps-pixel", "Missing readings, Pixel").scene(S::SwitchWithGaps, 100.0, Live).graph(Pixel, Aurora),
         ov("transport-gaps-bars", "Missing readings, Bars").scene(S::SwitchWithGaps, 100.0, Live).graph(Bars, Aurora),
@@ -1370,18 +1504,18 @@ pub fn all(scale: f32, max: (f32, f32)) -> Vec<Shot> {
         ov("transport-repeated-1h-bars", "Repeated switching, one hour, Bars").scene(S::RepeatedSwitch, 2720.0, Live).history(3).graph(Bars, Aurora),
         ov("transport-repeated-1h-hover", "Closely spaced changes explained").scene(S::RepeatedSwitch, 2720.0, Live).history(3).strip(0.5),
         ov("transport-failed", "Failed switch and recovery").scene(S::FailedSwitch, 20.0, Live),
-        ov("transport-failed-hover", "Failed switch explained").scene(S::FailedSwitch, 20.0, Live).strip(0.79),
-        ov("transport-switching", "A switch in progress").scene(S::FailedSwitch, 265.0, Connecting).strip(0.97),
+        ov("transport-failed-hover", "Failed switch explained").scene(S::FailedSwitch, 20.0, Live).strip(0.79).prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
+        ov("transport-switching", "A switch in progress").scene(S::FailedSwitch, 265.0, Connecting).strip(0.97).prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
         ov("transport-loss", "Connection loss without a change").scene(S::LinkLoss, 20.0, Live),
-        ov("transport-loss-hover", "Connection loss explained").scene(S::LinkLoss, 20.0, Live).strip(0.28),
-        ov("transport-loss-short-hover", "Short loss, no reading missed").scene(S::LinkLoss, 20.0, Live).strip(0.6345),
+        ov("transport-loss-hover", "Connection loss explained").scene(S::LinkLoss, 20.0, Live).strip(0.28).prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
+        ov("transport-loss-short-hover", "Short loss, no reading missed").scene(S::LinkLoss, 20.0, Live).strip(0.6345).prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
         ov("transport-polling", "Changed polling interval").scene(S::PollingChange, 20.0, Live).history(2),
-        ov("transport-polling-hover", "Changed polling interval explained").scene(S::PollingChange, 20.0, Live).strip(0.334),
-        ov("transport-night-15m", "Night pause in the strip").scene(S::Overnight, 700.0, Paused).history(2),
+        ov("transport-polling-hover", "Changed polling interval explained").scene(S::PollingChange, 20.0, Live).strip(0.334).prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
+        ov("transport-night-15m", "Night pause in the strip").scene(S::Overnight, 700.0, Paused).history(2).prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
         ov("transport-switch", "Light").scene(S::ProviderSwitch, 100.0, Live).light(),
         ov("transport-gaps-bars", "Missing readings, Bars, light").scene(S::SwitchWithGaps, 100.0, Live).graph(Bars, Sunset).light(),
         ov("transport-gaps-hover", "Change explained, light").scene(S::SwitchWithGaps, 100.0, Live).strip(0.95).light(),
-        ov("transport-night-15m", "Night pause, light").scene(S::Overnight, 700.0, Paused).history(2).light(),
+        ov("transport-night-15m", "Night pause, light").scene(S::Overnight, 700.0, Paused).history(2).light().prepare(|c| c.appearance.set_overview_history(TransportDisplay::Always)),
         ov("transport-gaps", "Minimum size").scene(S::SwitchWithGaps, 100.0, Live).size("minimum", MINIMUM),
         ov("transport-gaps-hover", "Minimum size, explained").scene(S::SwitchWithGaps, 100.0, Live).strip(0.95).size("minimum", MINIMUM),
         ov("transport-repeated", "Minimum size").scene(S::RepeatedSwitch, 20.0, Live).size("minimum", MINIMUM),
@@ -1400,11 +1534,185 @@ pub fn all(scale: f32, max: (f32, f32)) -> Vec<Shot> {
         fl("transport-by-port-minimal", "Colours by port").scene(S::ProviderSwitch, 100.0, Live).viz(VizStyle::Minimal, Theme::DefaultGreen).mapping(ColourMapping::ByPort),
         fl("transport-night-minimal", "Night pause").scene(S::Overnight, 700.0, Paused).viz(VizStyle::Minimal, Theme::DefaultGreen).history(2),
         fl("transport-hidden-scope", "Transport history hidden").scene(S::SwitchWithGaps, 100.0, Live).viz(VizStyle::Oscilloscope, Theme::DefaultGreen)
-            .prepare(|c| c.appearance.flyout_transport = false),
+            .prepare(|c| c.appearance.set_flyout_history(TransportDisplay::Never)),
+        fl("history-stable", "Nothing changed: no history").scene(S::MultiPort, 100.0, Live).viz(VizStyle::Oscilloscope, Theme::DefaultGreen).quick(),
+        fl("history-stable-always", "Nothing changed, history always shown").scene(S::MultiPort, 100.0, Live).viz(VizStyle::Oscilloscope, Theme::DefaultGreen)
+            .prepare(|c| c.appearance.set_flyout_history(TransportDisplay::Always)),
+        fl("history-left", "The change has left the range: no history").scene(S::ProviderSwitch, 100.0, Live).viz(VizStyle::Minimal, Theme::DefaultGreen).history(0),
+        fl("history-loss-pixel", "Missing readings without the history").scene(S::ConnectionLoss, 240.0, Live),
+        fl("history-loss-scope", "Missing readings without the history").scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::Oscilloscope, Theme::DefaultGreen),
+        fl("history-loss-minimal", "Missing readings without the history, light").scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::Minimal, Theme::DefaultGreen).light(),
+        fl("history-night-pixel", "Night pause without the history").scene(S::Overnight, 700.0, Paused).history(2),
+        fl("history-night-scope", "Night pause without the history").scene(S::Overnight, 700.0, Paused).viz(VizStyle::Oscilloscope, Theme::DefaultGreen).history(2),
+        fl("history-lost-now", "Connection lost and not back").scene(S::LinkLoss, 100.0, Connecting).viz(VizStyle::Oscilloscope, Theme::DefaultGreen),
+        fl("history-sunset", "A healthy connection keeps its green dot in every theme").scene(S::MultiPort, 100.0, Live).viz(VizStyle::Minimal, Theme::Sunset),
         fl("transport-pixel", "Light").scene(S::SwitchWithGaps, 100.0, Live).light(),
         fl("transport-scope", "Light").scene(S::SwitchWithGaps, 100.0, Live).viz(VizStyle::Oscilloscope, Theme::DefaultGreen).light(),
         fl("transport-minimal", "Light").scene(S::SwitchWithGaps, 100.0, Live).viz(VizStyle::Minimal, Theme::DefaultGreen).light(),
         fl("transport-pixel", "Narrow").scene(S::SwitchWithGaps, 100.0, Live).size("narrow", (360.0, 560.0)),
+
+        // ---------------------------------------------------------------- r5.6.8 visual review shots
+        ov("r568-outage-line-dark", "Neutral outage shading, Line, Spectrum (dark)")
+            .scene(S::ConnectionLoss, 240.0, Live).graph(OverviewStyle::Line, Spectrum),
+        ov("r568-outage-pixel-dark", "Neutral outage shading, Pixel, Aurora (dark)")
+            .scene(S::ConnectionLoss, 240.0, Live).graph(Pixel, Aurora),
+        ov("r568-outage-bars-dark", "Neutral outage shading, Bars, Jade (dark)")
+            .scene(S::ConnectionLoss, 240.0, Live).graph(Bars, Jade),
+        ov("r568-outage-line-light", "Neutral outage shading, Line, Spectrum (light)")
+            .scene(S::ConnectionLoss, 240.0, Live).graph(OverviewStyle::Line, Spectrum).light(),
+        ov("r568-stale-amber", "Active stale warning keeps amber while historical gap is neutral slate")
+            .scene(S::ConnectionLoss, 155.0, Stale).graph(OverviewStyle::Line, Spectrum),
+        ov("r568-offline-zero", "Cloud offline with historical 0 W: Readings unavailable + Check Bluetooth")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable)
+            .graph(OverviewStyle::Line, Spectrum)
+            .prepare(|c| c.set_simulated_cloud_offline(true)),
+        ov("r568-ble-checking", "Overview: passive Bluetooth check in progress")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable)
+            .graph(OverviewStyle::Line, Spectrum)
+            .prepare(|c| {
+                c.set_simulated_cloud_offline(true);
+                let t = c.now();
+                c.begin_ble_check_state(t);
+            }),
+        ov("r568-ble-detected", "Overview: Bluetooth check detected charger (no auto-connect)")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable)
+            .graph(OverviewStyle::Line, Spectrum)
+            .prepare(|c| {
+                c.set_simulated_cloud_offline(true);
+                let t = c.now();
+                c.begin_ble_check_state(t);
+                c.handle_ble_probe_result(sim_probe("found", Some(-61), "", t), t);
+            }),
+        ov("r568-ble-recovered", "Overview: Cloud recovered while checking (banner gone, feedback preserved)")
+            .scene(S::ConnectionLoss, 240.0, Live)
+            .graph(OverviewStyle::Line, Spectrum)
+            .prepare(|c| {
+                let t = c.now();
+                c.begin_ble_check_state(t);
+                c.ble_check.started_while_unavailable = true;
+                c.ble_check.cloud_recovered_during = true;
+                c.handle_ble_probe_result(sim_probe("not_found", None, "", t), t);
+            }),
+        dv("r568-devices-checking", "Devices: Check Bluetooth in progress (single shared status, no duplicate)")
+            .prepare(|c| {
+                inventory(c);
+                c.account_devices[0] = charger(SIM_NAME, 1, false, true);
+                let t = c.now();
+                c.begin_ble_check_state(t);
+            })
+            .dash(|w| {
+                signed_in(w);
+                w.set_health(UiHealth::Unavailable as i32);
+                w.set_transport_pill_text("Cloud".into());
+                w.set_transport_pill_state("Offline".into());
+                w.set_monitoring_status_text("Charger offline in UGREEN Cloud (session retained)".into());
+                banner(w, 3, "Charger appears offline in UGREEN Cloud", "Your Cloud session is retained. Run a listen-only Bluetooth check to see if the charger is advertising nearby, or switch to Local Bluetooth.");
+            }),
+        fl("r568-outage-pixel-dark", "Flyout Pixel Current: neutral slate outage shading, Default Green")
+            .scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::PixelCurrent, Theme::DefaultGreen),
+        fl("r568-outage-scope-cyber", "Flyout Oscilloscope: neutral slate outage shading, Cyberpunk")
+            .scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::Oscilloscope, Theme::Cyberpunk),
+        fl("r568-outage-minimal-rainbow", "Flyout Minimal: neutral slate outage shading, Rainbow")
+            .scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::Minimal, Theme::Rainbow),
+        fl("r568-outage-minimal-light", "Flyout Minimal: neutral slate outage shading, light")
+            .scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::Minimal, Theme::Rainbow).light(),
+        fl("r568-flyout-offline", "Flyout: contextual Check Bluetooth when Cloud offline + Readings unavailable")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable)
+            .viz(VizStyle::Minimal, Theme::Rainbow)
+            .prepare(|c| c.set_simulated_cloud_offline(true)),
+        fl("r568-flyout-checking", "Flyout: passive Bluetooth check in progress")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable)
+            .viz(VizStyle::Minimal, Theme::Rainbow)
+            .prepare(|c| {
+                c.set_simulated_cloud_offline(true);
+                let t = c.now();
+                c.begin_ble_check_state(t);
+            }),
+        fl("r568-flyout-recovered", "Flyout: Cloud recovered while checking (completion preserved with Dismiss)")
+            .scene(S::ConnectionLoss, 240.0, Live)
+            .viz(VizStyle::Minimal, Theme::Rainbow)
+            .prepare(|c| {
+                let t = c.now();
+                c.begin_ble_check_state(t);
+                c.ble_check.started_while_unavailable = true;
+                c.ble_check.cloud_recovered_during = true;
+                c.handle_ble_probe_result(sim_probe("not_found", None, "", t), t);
+            }),
+
+        // ---------------------------------------------------------------- r5.6.9 visual review shots
+        // 1. Telemetry presentation consistency across all health states (Overview & Flyout)
+        ov("r569-overview-live", "Overview Live (factory defaults: Dark, UGREEN green accent, Line + Rainbow)")
+            .scene(S::MultiPort, 0.0, Live).graph(OverviewStyle::Line, Spectrum),
+        ov("r569-overview-delayed", "Overview Delayed/Stale: amber load/mode qualifiers, honest delayed footer")
+            .scene(S::ConnectionLoss, 155.0, Stale).graph(OverviewStyle::Line, Spectrum),
+        ov("r569-overview-offline", "Overview Offline (real Unavailable): no idle/0%/normal-poll/verified contradictions")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable).graph(OverviewStyle::Line, Spectrum)
+            .prepare(|c| c.set_simulated_cloud_offline(true)),
+        ov("r569-overview-disconnected", "Overview Disconnected: truthful disconnected readings, load and mode")
+            .without_simulator(Scene::Configured(S::MultiPort)).graph(OverviewStyle::Line, Spectrum),
+        ov("r569-overview-connecting", "Overview Connecting: waiting for readings, last-known mode")
+            .scene(S::LinkLoss, 100.0, Connecting).graph(OverviewStyle::Line, Spectrum),
+        ov("r569-overview-paused", "Overview Paused (Stay dark): paused readings, last-known paused mode")
+            .scene(S::Overnight, 700.0, Paused).graph(OverviewStyle::Line, Spectrum).history(2),
+        ov("r569-overview-recovered", "Overview Recovered: neutral slate outage band, live verified state")
+            .scene(S::ConnectionLoss, 240.0, Live).graph(OverviewStyle::Line, Spectrum),
+        fl("r569-flyout-live", "Flyout Live Option C (factory defaults: Dark, UGREEN green accent, Minimal + Rainbow)")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Minimal, Theme::Rainbow),
+        fl("r569-flyout-delayed", "Flyout Delayed/Stale Option C: delayed warning, last-known delayed mode")
+            .scene(S::ConnectionLoss, 155.0, Stale).viz(VizStyle::Minimal, Theme::Rainbow),
+        fl("r569-flyout-offline", "Flyout Offline Option C (real Unavailable): Check Bluetooth, no contradictions")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable).viz(VizStyle::Minimal, Theme::Rainbow)
+            .prepare(|c| c.set_simulated_cloud_offline(true)),
+        fl("r569-flyout-disconnected", "Flyout Disconnected Option C: Connect button, truthful unavailable metrics")
+            .without_simulator(Scene::Configured(S::MultiPort)).viz(VizStyle::Minimal, Theme::Rainbow),
+        fl("r569-flyout-connecting", "Flyout Connecting Option C: waiting for readings, last-known mode")
+            .scene(S::LinkLoss, 100.0, Connecting).viz(VizStyle::Minimal, Theme::Rainbow),
+        fl("r569-flyout-paused", "Flyout Paused Option C (Stay dark): paused readings and paused mode status")
+            .scene(S::Overnight, 700.0, Paused).viz(VizStyle::Minimal, Theme::Rainbow).history(2),
+        fl("r569-flyout-recovered", "Flyout Recovered Option C: neutral slate outage band, live verified state")
+            .scene(S::ConnectionLoss, 240.0, Live).viz(VizStyle::Minimal, Theme::Rainbow),
+        // 2. Native Option C Flyout: closed vs open consolidated popover, all 5 styles, Dark & Light, BLE banner
+        fl("r569-optionc-popover-dark", "Option C Flyout: Graph Appearance popover open (dark)")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Minimal, Theme::Rainbow)
+            .fly(|w| w.set_appearance_open(true)),
+        fl("r569-optionc-popover-light", "Option C Flyout: Graph Appearance popover open (light)")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Minimal, Theme::Rainbow).light()
+            .fly(|w| w.set_appearance_open(true)),
+        fl("r569-optionc-style-precision", "Option C Flyout: Precision gauge style")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Precision, Theme::Rainbow),
+        fl("r569-optionc-style-pixel", "Option C Flyout: Pixel Current history style")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::PixelCurrent, Theme::Rainbow),
+        fl("r569-optionc-style-scope", "Option C Flyout: Oscilloscope history style")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Oscilloscope, Theme::Rainbow),
+        fl("r569-optionc-style-radial", "Option C Flyout: Radial gauge style with aligned status")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Radial, Theme::Rainbow),
+        fl("r569-optionc-offline-ble-open", "Option C Flyout: Cloud offline + Bluetooth check banner + popover open")
+            .scene(S::Idle, 0.0, UiHealth::Unavailable).viz(VizStyle::Minimal, Theme::Rainbow)
+            .prepare(|c| {
+                c.set_simulated_cloud_offline(true);
+                let t = c.now();
+                c.begin_ble_check_state(t);
+            })
+            .fly(|w| w.set_appearance_open(true)),
+        // 3. Rainbow rendering consistency (identical MultiPort 5m Auto Rainbow telemetry, dark & light)
+        ov("r569-rainbow-overview-dark", "Rainbow parity (dark): Dashboard Line, MultiPort 5m Auto")
+            .scene(S::MultiPort, 0.0, Live).graph(OverviewStyle::Line, Spectrum),
+        fl("r569-rainbow-flyout-dark", "Rainbow parity (dark): Flyout Minimal Option C, MultiPort 5m Auto")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Minimal, Theme::Rainbow),
+        ov("r569-rainbow-overview-light", "Rainbow parity (light): Dashboard Line, MultiPort 5m Auto")
+            .scene(S::MultiPort, 0.0, Live).graph(OverviewStyle::Line, Spectrum).light(),
+        fl("r569-rainbow-flyout-light", "Rainbow parity (light): Flyout Minimal Option C, MultiPort 5m Auto")
+            .scene(S::MultiPort, 0.0, Live).viz(VizStyle::Minimal, Theme::Rainbow).light(),
+        // 4. Fresh-install factory defaults in Appearance Studio (Dark, UGREEN green accent, Line/Minimal + Rainbow)
+        ap("r569-defaults-appearance", "Fresh factory defaults in Appearance Studio (Overview Line + Rainbow, UGREEN green accent)")
+            .graph(OverviewStyle::Line, Spectrum).viz(VizStyle::Minimal, Theme::Rainbow)
+            .dash(|w| open(w, 0, 0, -1)),
+        ap("r569-defaults-appearance-flyout", "Fresh factory defaults in Appearance Studio (Flyout Minimal + Rainbow, Option C preview)")
+            .graph(OverviewStyle::Line, Spectrum).viz(VizStyle::Minimal, Theme::Rainbow)
+            .dash(|w| open(w, 1, 0, -1)),
+        ap("r569-defaults-appearance-colours", "Fresh factory defaults in Appearance Studio (Colours: UGREEN green accent independent)")
+            .graph(OverviewStyle::Line, Spectrum).viz(VizStyle::Minimal, Theme::Rainbow)
+            .dash(|w| open(w, 2, 0, -1)),
     ];
 
     // The same logical size at other Windows scalings: a defect in all of them is a layout defect, one
@@ -1447,20 +1755,20 @@ fn dialog(mut s: Shot, prepare: fn(&mut AppController)) -> Shot {
     s.section("Sign-in sheet").prepare(prepare).overlay()
 }
 
-fn wifi(w: &SetupWizardWindow) {
-    w.set_matched_charger_summary("Matched X783 (02:00:00:00:07:83) · Serial SIM…0001 · 3 Wi-Fi network(s) seen".into());
-    let net = |ssid: &str, dbm: i32, locked: bool, selected: bool| SetupWifiNetworkData {
-        ssid: ssid.into(),
-        signal_text: format!("{dbm} dBm").into(),
-        security_text: if locked { "Secured" } else { "Open" }.into(),
-        selected,
-    };
-    w.set_wifi_networks(ModelRc::new(VecModel::from(vec![
-        net("Example Home 2.4G", -46, true, true),
-        net("Example Guest", -58, true, false),
-        net("Example Workshop", -79, false, false),
-    ])));
-    w.set_wifi_ssid_input("Example Home 2.4G".into());
+fn sim_probe(outcome: &str, rssi: Option<i16>, detail: &str, now: f64) -> ProbeResult {
+    ProbeResult {
+        outcome: outcome.into(),
+        started: now - 12.0,
+        finished: now,
+        window_s: 12.0,
+        seen_at: (outcome == "found").then_some(now - 2.0),
+        rssi,
+        matched_by: if outcome == "found" { vec!["address".into()] } else { Vec::new() },
+        advertising_address: (outcome == "found").then(|| SIM_ADDRESS.into()),
+        adverts: u64::from(outcome == "found") * 3,
+        others_heard: 25,
+        detail: detail.into(),
+    }
 }
 
 // ------------------------------------------------------------------------------ Custom profile

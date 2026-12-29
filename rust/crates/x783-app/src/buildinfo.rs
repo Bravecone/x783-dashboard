@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use x783_core::config::{APP_DIR_NAME, config_dir, dev_config_dir, set_development, shared_local_dir};
 
 pub const APP_NAME: &str = "UGREEN X783 Dashboard";
-pub const APP_VERSION: &str = "2.0.0-r5.5.0";
-pub const SOURCE_DIGEST: &str = "rust-r5.5.0";
+pub const APP_VERSION: &str = "2.0.0-r5.6.12";
+pub const SOURCE_DIGEST: &str = "rust-r5.6.12";
 pub const PROD_APP_USER_MODEL_ID: &str = "X783Dashboard.App";
 pub const DEV_APP_USER_MODEL_ID: &str = "X783Dashboard.App.Dev";
 
@@ -186,5 +186,16 @@ pub fn resolve_runtime_paths(
         custom_settings_dir,
         instance_badge: badge,
         app_user_model_id,
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    /// Both are raised by hand; a build must not name two versions.
+    #[test]
+    fn version_and_source_label_agree() {
+        assert_eq!(APP_VERSION.strip_prefix("2.0.0-"), SOURCE_DIGEST.strip_prefix("rust-"));
     }
 }

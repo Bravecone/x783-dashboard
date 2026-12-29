@@ -245,6 +245,20 @@ pub fn write_diagnostics_file(
         .map_err(|_| OnboardingError::state("diagnostics_write_failed"))
 }
 
+/// Makes the connection to the account servers of a region; writing needs a scope. Tests put their own servers here.
+pub type AccountHttpFactory = Arc<
+    dyn Fn(&str, Option<Arc<Mutex<crate::authorization::WriteScope>>>) -> Result<Arc<dyn OnboardingHttp>, OnboardingError>
+        + Send
+        + Sync,
+>;
+
+pub fn live_account_http() -> AccountHttpFactory {
+    Arc::new(|region, scope| {
+        let http = ReqwestAccountHttp::new(region, scope.is_some(), scope, Duration::from_secs(15), true)?;
+        Ok(Arc::new(http) as Arc<dyn OnboardingHttp>)
+    })
+}
+
 /// Execute one confirmed provisioning run using injected or live BLE/HTTP/telemetry adapters.
 #[allow(clippy::too_many_arguments)]
 pub async fn provision_with_adapters(
@@ -924,15 +938,10 @@ impl ProvisioningDir {
         wifi: WifiCredentials,
         telemetry: Arc<dyn TelemetryChecker>,
         on_state: Option<StateCallback>,
+        http: &AccountHttpFactory,
     ) -> Result<ProvisionOutcome, OnboardingError> {
         let journal = Arc::new(Mutex::new(self.open_journal()?));
-        let read_http: Arc<dyn OnboardingHttp> = Arc::new(ReqwestAccountHttp::new(
-            &context.region,
-            false,
-            None,
-            Duration::from_secs(15),
-            true,
-        )?);
+        let read_http = http(&context.region, None)?;
         let region_owned = context.region.clone();
         let diag_path = self.new_run_diagnostics_path();
         let res = provision_with_adapters(
@@ -945,15 +954,7 @@ impl ProvisioningDir {
             telemetry,
             journal.clone(),
             read_http,
-            move |scope| {
-                Ok(Arc::new(ReqwestAccountHttp::new(
-                    &region_owned,
-                    true,
-                    Some(scope),
-                    Duration::from_secs(15),
-                    true,
-                )?))
-            },
+            move |scope| http(&region_owned, Some(scope)),
             30.0,
             None,
             None,

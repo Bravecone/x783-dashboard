@@ -58,13 +58,13 @@ impl Example {
         }
     }
 
-    /// Connection text, as the application words it.
-    pub const fn connection(self) -> &'static str {
+    /// Transport and state, as the application words them.
+    pub const fn connection(self) -> (&'static str, &'static str) {
         match self {
-            Self::NightPause => "Bluetooth · Paused",
-            Self::Offline => "Cloud · Offline",
-            Self::TransportChange => "Bluetooth · Live",
-            _ => "Cloud · Live",
+            Self::NightPause => ("Bluetooth", "paused"),
+            Self::Offline => ("Cloud", "offline"),
+            Self::TransportChange => ("Bluetooth", ""),
+            _ => ("Cloud", ""),
         }
     }
 

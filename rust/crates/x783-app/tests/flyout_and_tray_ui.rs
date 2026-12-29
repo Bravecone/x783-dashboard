@@ -31,9 +31,10 @@ fn flyout_icons_tooltips_overview_controls_and_tray_menu_dispatch() {
     fly.set_dark(true);
     fly.set_health(0);
     fly.set_has_device_state(true);
-    fly.set_viz_style(1);
-    fly.set_viz_name("Pixel Current".into());
-    fly.set_theme_name("Default Green".into());
+    fly.set_viz_style(4);
+    fly.set_viz_name("Minimal".into());
+    fly.set_theme_id(3);
+    fly.set_theme_name("Rainbow".into());
     fly.set_ports(ModelRc::new(VecModel::from(
         (0..8)
             .map(|index| PortTileData {
@@ -75,10 +76,7 @@ fn flyout_icons_tooltips_overview_controls_and_tray_menu_dispatch() {
         fly.on_toggle_connect(move || e.borrow_mut().push(("connect", 1)));
     }
     fly.on_set_viz_style(rec("viz"));
-    {
-        let e = events.clone();
-        fly.on_cycle_theme(move || e.borrow_mut().push(("theme", 1)));
-    }
+    fly.on_set_colour_theme(rec("theme"));
     fly.on_set_history_window(rec("window"));
     fly.on_set_y_scale_mode(rec("scale"));
     fly.on_select_port(rec("port"));
@@ -145,20 +143,46 @@ fn flyout_icons_tooltips_overview_controls_and_tray_menu_dispatch() {
     click(348.0, 26.0);
     assert_eq!(fly.get_active_tip().as_str(), "");
 
-    // Move away to reset tip-muted, then hover theme swatch (x = 272, y = 69)
+    // Move away to reset tip-muted, then hover the compact Graph Appearance trigger beside Auto.
+    let trigger_x = 403.0f32;
+    let trigger_y = 139.0 + fly.get_plot_h();
     move_to(100.0, 26.0);
-    move_to(272.0, 69.0);
+    move_to(trigger_x, trigger_y);
     settle();
-    assert_eq!(fly.get_active_tip().as_str(), "Theme: Default Green");
-    click(272.0, 69.0);
+    assert_eq!(fly.get_active_tip().as_str(), "Graph appearance");
 
-    // Click Oscilloscope (index 2) button in 5-style flyout switcher (x = 136, y = 69)
-    click(136.0, 69.0);
+    // Click Graph Appearance trigger -> opens consolidated popover and hides tooltip.
+    click(trigger_x, trigger_y);
+    assert!(fly.get_appearance_open(), "Graph appearance trigger must open popover");
+    assert_eq!(fly.get_active_tip().as_str(), "", "tooltip suppresses while popover is open");
 
-    // The first Escape answers an open question with no, only the second one hides the flyout
+    // Popover opens cleanly below the trigger (leaving the live graph unobstructed) and stays clamped inside window bounds.
+    let pop_x = fly.get_appearance_pop_x();
+    let pop_y = fly.get_appearance_pop_y();
+    let pop_h = fly.get_appearance_pop_h();
+    assert!(pop_x >= 10.0 && pop_x + 264.0 <= 430.0, "popover x out of bounds: {pop_x}");
+    assert!(pop_y >= 8.0 && pop_y + pop_h <= 600.0, "popover y out of bounds: {pop_y}..{}", pop_y + pop_h);
+
+    // Click "Oscilloscope" (3rd style row, index 2) and "Cyberpunk" (row 1 col 0, index 2) inside popover.
+    click(pop_x + 80.0, pop_y + 8.0 + 13.0 + 5.0 + 2.0 * 25.0 + 11.0);
+    assert!(events.borrow().contains(&("viz", 2)), "Oscilloscope row must dispatch set_viz_style(2)");
+
+    // Click "Cyberpunk" palette chip (row 1, col 0 -> index 2).
+    let pal_y = pop_y + 8.0 + 13.0 + 5.0 + 123.0 + 5.0 + 1.0 + 5.0 + 13.0 + 5.0 + 27.0 + 11.0;
+    click(pop_x + 60.0, pal_y);
+    assert!(events.borrow().contains(&("theme", 2)), "Cyberpunk palette chip must dispatch set_colour_theme(2)");
+
+    // First Escape closes the Graph Appearance popover BEFORE confirm-mode or hiding the flyout.
     fly.set_confirm_mode(1);
     fly.set_confirm_mode_name("Thermal-Safe".into());
     draw(440, 608);
+    sw.dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+    draw(440, 608);
+    assert!(!fly.get_appearance_open(), "Escape must dismiss the popover first");
+    assert!(!events.borrow().iter().any(|e| e.0 == "cancel"), "popover Escape must not cancel confirm-mode");
+    assert!(!events.borrow().iter().any(|e| e.0 == "hide"), "popover Escape must not hide flyout");
+
+    // Next Escape answers the open confirm-mode question with no, still without hiding flyout.
     sw.dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
     draw(440, 608);
     assert!(events.borrow().contains(&("cancel", 1)));
@@ -166,16 +190,29 @@ fn flyout_icons_tooltips_overview_controls_and_tray_menu_dispatch() {
     fly.set_confirm_mode(-1);
     draw(440, 608);
 
-    // The connection status is no button: a click on it must not disconnect
-    click(390.0, 69.0);
+    // Outside backdrop click dismisses the popover without leaking to underlying buttons.
+    click(trigger_x, trigger_y);
+    assert!(fly.get_appearance_open());
+    let before_outside = events.borrow().len();
+    click(40.0, 50.0);
+    assert!(!fly.get_appearance_open(), "clicking outside must dismiss popover");
+    assert_eq!(events.borrow().len(), before_outside, "backdrop click must not trigger underlying controls");
+
+    // Clicking "Appearance" footer link closes popover and opens Appearance workspace (tab 1).
+    click(trigger_x, trigger_y);
+    assert!(fly.get_appearance_open());
+    click(pop_x + 230.0, pop_y + pop_h - 18.0);
+    assert!(!fly.get_appearance_open(), "Appearance link must close popover");
+    assert!(events.borrow().contains(&("dash", 1)), "Appearance link must open Dashboard tab 1");
+
+    // The connection status aligned with the readout is not a button: clicking it must not disconnect.
+    click(385.0, 72.0);
     assert!(!events.borrow().iter().any(|e| e.0 == "connect"));
 
     assert!(events.borrow().contains(&("pin", 1)));
     assert!(events.borrow().contains(&("dash", 0)));
-    assert!(events.borrow().contains(&("theme", 1)));
-    assert!(events.borrow().contains(&("viz", 2)));
 
-    // Tab reaches the header first; Return presses the focused button, an arrow key steps the style
+    // Tab reaches header first (Pin -> Return), and Tab reaches the Graph Appearance trigger -> Return opens popover.
     events.borrow_mut().clear();
     let key = |k: slint::SharedString| {
         sw.dispatch_event(WindowEvent::KeyPressed { text: k });
@@ -184,13 +221,37 @@ fn flyout_icons_tooltips_overview_controls_and_tray_menu_dispatch() {
     key(Key::Tab.into());
     key(Key::Return.into());
     assert_eq!(&*events.borrow(), &[("pin", 0)], "Tab, then Return");
-    for _ in 0..3 {
+    // Step through remaining header/range/scale focus targets until Graph Appearance trigger opens the popover.
+    for _ in 0..8 {
         key(Key::Tab.into());
+        key(Key::Return.into());
+        if fly.get_appearance_open() {
+            break;
+        }
     }
-    key(Key::RightArrow.into());
-    assert_eq!(events.borrow().last(), Some(&("viz", 2)), "arrow key on the style row");
+    assert!(fly.get_appearance_open(), "keyboard Tab + Return must open Graph Appearance popover");
+    key(Key::Escape.into());
+    assert!(!fly.get_appearance_open());
+
+    // Narrow 360x560 + Cloud offline + Bluetooth check feedback + open popover renders cleanly.
+    fly.set_health(3);
+    fly.set_can_check_bluetooth(true);
+    fly.set_ble_check_visible(true);
+    fly.set_ble_check_tone(1);
+    fly.set_ble_check_text("Checking nearby Bluetooth advertisements…".into());
+    fly.set_appearance_open(true);
+    sw.set_size(PhysicalSize::new(360, 560));
+    draw(360, 560);
+    assert!(fly.get_appearance_open());
+    fly.set_appearance_open(false);
+    fly.set_ble_check_visible(false);
+    fly.set_can_check_bluetooth(false);
+    fly.set_health(0);
+    sw.set_size(PhysicalSize::new(440, 608));
+    draw(440, 608);
 
     // Press Escape -> hides flyout
+    events.borrow_mut().clear();
     sw.dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
     });

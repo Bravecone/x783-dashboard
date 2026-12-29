@@ -10,31 +10,28 @@
 use std::f32::consts::PI;
 
 use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, LineCap, LineJoin, Paint, PathBuilder, Pixmap,
-    Point, SpreadMode, Stroke, StrokeDash, Transform,
+    BlendMode, Color, FillRule, GradientStop, LinearGradient, LineCap, LineJoin, Paint, PathBuilder,
+    Pixmap, PixmapPaint, Point, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
-use super::overview::{draw_gap_band, trace};
+use super::overview::{Window, draw_gap_band, draw_missing_band, trace};
 use super::{
-    IDLE_WATTS, MAX_WATTS, PowerVizInput, blend_rect_px, contiguous_segments, fill_dot,
-    health_override_rgb, is_in_planned_gap, sample_value, solid, stroke_line, timestamp_to_norm_x,
+    IDLE_WATTS, MAX_WATTS, PAUSED_BAND_RGB, PowerVizInput, blend_rect_px, contiguous_segments,
+    fill_dot, health_override_rgb, horizontal_spectrum_paint, is_in_planned_gap,
+    missing_telemetry_tokens, sample_value, solid, stroke_line, timestamp_to_norm_x,
 };
-use crate::appearance::{ColourMapping, PORT_COUNT, ResolvedPalette, mix_rgb};
+use crate::appearance::{ColourMapping, PORT_COUNT, mix_rgb};
 use crate::graphics::{ChartSample, UiHealth};
 
 type Rgb = (u8, u8, u8);
 
 /// Segments of both gauges: 5 W each.
 const SEGMENTS: usize = 60;
-const PAUSED_RGB: Rgb = (129, 140, 248);
+const PAUSED_RGB: Rgb = PAUSED_BAND_RGB;
 /// Free space around a history plot, in logical pixels. The scale label sits in the upper part.
 const PLOT_PAD_X: f32 = 12.0;
 const PLOT_TOP: f32 = 20.0;
 const PLOT_BOTTOM: f32 = 10.0;
-
-fn missing_rgb(pal: &ResolvedPalette) -> Rgb {
-    if pal.dark { (245, 158, 11) } else { (180, 108, 12) }
-}
 
 /// The colour of a gauge at `watts`, following the colour mapping and the connection state.
 fn gauge_rgb(inp: &PowerVizInput<'_>, watts: f32) -> Rgb {
@@ -228,6 +225,12 @@ pub fn matrix_columns(inp: &PowerVizInput<'_>, cols: usize) -> Vec<MatrixColumn>
     out
 }
 
+/// The stretches of the range in which readings are missing although nobody suspended them.
+fn interruptions(inp: &PowerVizInput<'_>) -> Vec<(f64, f64)> {
+    Window { samples: inp.samples, start: inp.window_start, end: inp.window_end, gaps: inp.planned_gaps }
+        .interruptions(inp.before, inp.health == UiHealth::Stale)
+}
+
 /// Like the other two historical styles it returns both ends of its time axis in physical pixels.
 pub(super) fn pixel_current(pm: &mut Pixmap, inp: &PowerVizInput<'_>, w: f32, h: f32, scale: f32, max_w: f32, live_rgb: Rgb) -> (f32, f32) {
     let pal = inp.palette;
@@ -243,6 +246,8 @@ pub(super) fn pixel_current(pm: &mut Pixmap, inp: &PowerVizInput<'_>, w: f32, h:
     let (off_rgb, off) = if pal.dark { (pal.track, 0.52) } else { (pal.track, 0.72) };
     let (pw, ph) = (pm.width() as i32, pm.height() as i32);
     let data = pm.data_mut();
+    let missing = interruptions(inp);
+    let span = inp.window_end - inp.window_start;
 
     for (c, column) in matrix_columns(inp, cols).into_iter().enumerate() {
         let x = x0 + c as f32 * pitch;
@@ -251,6 +256,9 @@ pub(super) fn pixel_current(pm: &mut Pixmap, inp: &PowerVizInput<'_>, w: f32, h:
             _ => (0.0, [0.0; PORT_COUNT]),
         };
         let known = matches!(column, MatrixColumn::Reading { .. });
+        // Unlit cells alone would also stand for the time before the first reading
+        let mid = inp.window_start + (c as f64 + 0.5) / cols as f64 * span;
+        let lost = column == MatrixColumn::Unknown && missing.iter().any(|&(a, b)| mid >= a && mid <= b);
         let lit = if watts > IDLE_WATTS {
             ((watts / max_w).clamp(0.0, 1.0) * rows as f32).round().max(1.0) as usize
         } else {
@@ -273,9 +281,20 @@ pub(super) fn pixel_current(pm: &mut Pixmap, inp: &PowerVizInput<'_>, w: f32, h:
             } else if known && r == 0 {
                 // A measured 0 W is a value: its lowest cell is tinted.
                 (column_rgb, 0.42)
+            } else if lost {
+                let tok = missing_telemetry_tokens(pal.dark);
+                let alpha = if r == 0 {
+                    tok.pixel_base_alpha
+                } else if (c + r).is_multiple_of(2) {
+                    tok.pixel_hatch_hi_alpha
+                } else {
+                    tok.pixel_hatch_lo_alpha
+                };
+                (tok.pixel_rgb, alpha)
             } else {
                 match column {
                     MatrixColumn::Reading { .. } => (off_rgb, off),
+                    MatrixColumn::Paused if r == 0 => (PAUSED_RGB, 0.50),
                     MatrixColumn::Paused => (PAUSED_RGB, if pal.dark { 0.20 } else { 0.24 }),
                     MatrixColumn::Unknown => (off_rgb, off * 0.38),
                 }
@@ -360,14 +379,23 @@ impl<'a> Plot<'a> {
         }
         for pair in self.inp.samples.windows(2) {
             let (a, b) = (pair[0].timestamp, pair[1].timestamp);
-            if pair[0].planned_gap || pair[1].planned_gap {
-                if pair[0].planned_gap {
-                    band(a, b, PAUSED_RGB, paused, 0.55);
-                }
-            } else if !pair[0].holds_until(b)
-                && !self.inp.planned_gaps.iter().any(|&(g0, g1)| a < g1 && b > g0)
-            {
-                band(a, b, missing_rgb(pal), 0.06, 0.42);
+            if pair[0].planned_gap {
+                band(a, b, PAUSED_RGB, paused, 0.55);
+            }
+        }
+        for (a, b) in interruptions(self.inp) {
+            let (a, b) = (a.max(start), b.min(end));
+            if b > a {
+                draw_missing_band(
+                    pm,
+                    self.x(a),
+                    self.x(b),
+                    self.top,
+                    self.bottom,
+                    self.scale,
+                    pal.dark,
+                    b >= end,
+                );
             }
         }
     }
@@ -378,6 +406,11 @@ impl<'a> Plot<'a> {
         let gradient = self.inp.inspected_port.is_none()
             && pal.mapping == ColourMapping::Gradient
             && self.inp.health == UiHealth::Live;
+        // When opacity is uniform across X (e.g. Minimal curve and area), use the exact same
+        // multi-stop spectrum shader as Dashboard Overview so Rainbow stops match cleanly.
+        if gradient && (old - new).abs() < 1e-4 {
+            return horizontal_spectrum_paint(pal, self.x0, self.x1, new);
+        }
         let stops = (0..=8)
             .map(|i| {
                 let t = i as f32 / 8.0;
@@ -505,11 +538,42 @@ pub(super) fn minimal(pm: &mut Pixmap, inp: &PowerVizInput<'_>, w: f32, h: f32, 
             }
         }
     } else {
-        let level = if pal.dark { 0.17 } else { 0.20 };
-        let (area, line) = (plot.paint(live_rgb, level, level), plot.paint(live_rgb, 1.0, 1.0));
+        // Vertical luminance fade matching Overview Line's calm glow: brighter near the curve,
+        // softly fading toward the baseline while keeping pre-drawn gap bands un-faded underneath.
+        let bands = pm.data().iter().any(|v| *v != 0).then(|| pm.clone());
+        if bands.is_some() {
+            pm.fill(Color::TRANSPARENT);
+        }
+        let area = plot.paint(live_rgb, 1.0, 1.0);
+        let line = plot.paint(live_rgb, 1.0, 1.0);
         for &run in &runs {
             let points = plot.points(run, |s| sample_value(s, inp.inspected_port));
             fill(pm, &points, &area);
+        }
+        let (low_a, high_a) = if pal.dark { (0.03f32, 0.30f32) } else { (0.04f32, 0.27f32) };
+        let span_y = (plot.bottom - plot.top).max(1.0);
+        let stride = pm.width() as usize * 4;
+        for (row, scanline) in pm.data_mut().chunks_exact_mut(stride).enumerate() {
+            let t = ((plot.bottom - row as f32 - 0.5) / span_y).clamp(0.0, 1.0);
+            let opacity = low_a + (high_a - low_a) * t;
+            for px in scanline.as_chunks_mut::<4>().0.iter_mut() {
+                if px[3] == 0 {
+                    continue;
+                }
+                for c in px {
+                    *c = (*c as f32 * opacity + 0.5) as u8;
+                }
+            }
+        }
+        if let Some(bands) = bands {
+            let under = PixmapPaint {
+                blend_mode: BlendMode::DestinationOver,
+                ..Default::default()
+            };
+            pm.draw_pixmap(0, 0, bands.as_ref(), &under, Transform::identity(), None);
+        }
+        for &run in &runs {
+            let points = plot.points(run, |s| sample_value(s, inp.inspected_port));
             plot.stroke(pm, &points, &line, 2.0);
             if let [(x, y)] = points[..] {
                 fill_dot(pm, x, y, 2.4 * scale, live_rgb, 1.0, 1.0);

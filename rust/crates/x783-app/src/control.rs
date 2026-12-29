@@ -361,6 +361,15 @@ pub struct LockHolder {
     pub exe: String,
 }
 
+/// Why the lock was not acquired.
+#[derive(Debug)]
+pub enum LockError {
+    /// Another copy runs.
+    Held(LockHolder),
+    /// The file cannot be created. Nobody runs, but nothing could be saved either.
+    Unusable(std::io::Error),
+}
+
 /// PID-aware lock file guard (holds open OS file handle + cleans up on drop).
 pub struct InstanceLock {
     paths: Vec<PathBuf>,
@@ -368,7 +377,7 @@ pub struct InstanceLock {
 }
 
 impl InstanceLock {
-    pub fn acquire(dirs: &[&Path]) -> Result<Self, LockHolder> {
+    pub fn acquire(dirs: &[&Path]) -> Result<Self, LockError> {
         let mut acquired_paths = Vec::new();
         let mut files = Vec::new();
         let my_pid = std::process::id();
@@ -384,7 +393,7 @@ impl InstanceLock {
             let _ = fs::create_dir_all(dir);
             if let Some(holder) = check_existing_lock(&lock_path) {
                 if holder.pid != my_pid && is_pid_alive(holder.pid) {
-                    return Err(holder);
+                    return Err(LockError::Held(holder));
                 }
                 let _ = fs::remove_file(&lock_path);
             }
@@ -399,12 +408,12 @@ impl InstanceLock {
                     acquired_paths.push(lock_path);
                     files.push(f);
                 }
-                Err(_) => {
-                    let holder = check_existing_lock(&lock_path).unwrap_or(LockHolder {
-                        pid: 0,
-                        exe: String::new(),
+                Err(e) => {
+                    // Another copy may have been faster by a moment
+                    return Err(match check_existing_lock(&lock_path) {
+                        Some(holder) if is_pid_alive(holder.pid) => LockError::Held(holder),
+                        _ => LockError::Unusable(e),
                     });
-                    return Err(holder);
                 }
             }
         }

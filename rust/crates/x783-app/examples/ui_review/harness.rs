@@ -542,7 +542,12 @@ fn capture(env: &Headless, shot: &Shot) -> Result<(Taken, Value), String> {
                 QuickFlyoutWindow::new,
                 shot.size,
                 shot.scale,
-                Box::new(|w: &QuickFlyoutWindow| ctrl.borrow_mut().sync_flyout(w)),
+                Box::new(|w: &QuickFlyoutWindow| {
+                    ctrl.borrow_mut().sync_flyout(w);
+                    if let Some(f) = shot.fly {
+                        f(w);
+                    }
+                }),
             )?,
         ),
         Surface::TrayMenu => take(
@@ -562,12 +567,7 @@ fn capture(env: &Headless, shot: &Shot) -> Result<(Taken, Value), String> {
                 SetupWizardWindow::new,
                 shot.size,
                 shot.scale,
-                Box::new(|w: &SetupWizardWindow| {
-                    ctrl.borrow_mut().sync_setup_window(w);
-                    if let Some(f) = shot.setup {
-                        f(w);
-                    }
-                }),
+                Box::new(|w: &SetupWizardWindow| ctrl.borrow_mut().sync_setup_window(w)),
             )?,
         ),
         Surface::TrayIcons(_) => unreachable!(),

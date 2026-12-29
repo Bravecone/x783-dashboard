@@ -14,15 +14,15 @@ use jiff::tz::TimeZone;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::mpsc;
 use x783_ble::{
-    AvailabilityProbe, BleEngine, BleEvent, BleRadio, BleTiming, BleWriteStage, LinkStats,
+    AvailabilityProbe, BleEngine, BleEvent, BleRadio, BleTiming, LinkStats,
     ProbeResult, WinRtBleRadio, DEFAULT_WINDOW_S as BLE_PROBE_WINDOW_S,
 };
 use x783_cloud::{
     AccountChargerEntry, AccountEndedReason, AccountFlowCoordinator, AccountSessionManager,
-    AuthBroker, AuthPurpose, BUILTIN_IDS, CloudEngine, CloudEvent, CloudTiming, GatewayClient,
+    AuthBroker, AuthPurpose, BUILTIN_IDS, KEPT_IDS, CloudEngine, CloudEvent, CloudTiming, GatewayClient,
     GatewayLinkOutcome, ManagedAccountApi, PreparedWallpaper, ReqwestTransport, StoredCloudSession,
-    UploadStage, WallpaperAdjust, WallpaperFitMode, WriteOutcomeStage, account_chargers,
-    as_screen, builtin_name, download_and_cache_preview_sync_write, load_source_image,
+    UploadStage, WallpaperAdjust, WallpaperFitMode, listed_chargers,
+    as_screen, builtin_name, is_own_picture, download_and_cache_preview_sync_write, load_source_image,
     pan_delta_to_source, prepare_wallpaper_fit, region_label, run_wallpaper_upload,
     upload_preflight,
 };
@@ -54,14 +54,17 @@ use x783_onboarding::{
 use x783_protocol::{PortIdentity, port_rating};
 use zeroize::Zeroizing;
 
+pub use feedback::{ModeChange, Notice, NoticeKind, NoticeRequest};
+
 use crate::activity::ActivityLog;
 use crate::appearance::{
-    self, AppIconChoice, AppearanceSettings, ColourMapping, ColourTheme, ResolvedPalette,
+    self, AppIconChoice, AppearanceSettings, ColourMapping, ColourTheme, ResolvedPalette, TransportDisplay,
     VizStyle, YAxisScaleMode, format_hex, is_valid_hex, mix_rgb, normalize_hex, parse_hex,
 };
 use crate::autostart::{AutostartOwner, inspect_owner, sync_autostart};
 use crate::brand_icons::{TrayLoad, render_brand_icon_image, render_dynamic_tray_image};
 use crate::buildinfo::{APP_NAME, APP_VERSION, RuntimePaths, SOURCE_DIGEST};
+use crate::wallpaper_art;
 use crate::graphics::{
     ChartSample, PORT_COUNT, UiHealth, render_tft_backdrop,
     render_tft_from_rgb, rgb_image_to_slint_image,
@@ -71,7 +74,8 @@ use crate::power_viz::{
     render_power_viz,
     render_theme_swatch,
 };
-use crate::power_viz::transport::TransportHistory;
+use crate::power_viz::overview::time_label;
+use crate::power_viz::transport::{self, TransportHistory, lower_first};
 use crate::setup::SetupFlowState;
 use crate::win_platform::{Rgb, query_active_monitor};
 use crate::{
@@ -115,6 +119,79 @@ pub fn now_epoch_s() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Automatic dismissal delay for completed Bluetooth check feedback once Cloud connectivity
+/// and live power telemetry have both remained healthy continuously.
+pub const BLE_CHECK_HEALTHY_EXPIRY_S: f64 = 60.0;
+
+/// Structured outcome of a manual, listen-only passive Bluetooth check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BleCheckOutcome {
+    #[default]
+    None,
+    Checking,
+    Detected,
+    NotDetected,
+    Unavailable,
+    Failed,
+    Cancelled,
+}
+
+impl BleCheckOutcome {
+    /// UI visual tone code: 0=hidden/none, 1=checking (sky), 2=detected (emerald),
+    /// 3=not detected / cancelled (neutral slate), 4=unavailable / failed (amber).
+    pub const fn tone(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Checking => 1,
+            Self::Detected => 2,
+            Self::NotDetected | Self::Cancelled => 3,
+            Self::Unavailable | Self::Failed => 4,
+        }
+    }
+}
+
+/// Shared passive Bluetooth check lifecycle state synced across Dashboard, Devices and Flyout.
+///
+/// Detection is strictly informational and never triggers a Bluetooth connection or transport switch.
+#[derive(Debug, Clone, Default)]
+pub struct BleCheckState {
+    pub outcome: BleCheckOutcome,
+    /// Primary plain-language status shown to ordinary users.
+    pub user_text: String,
+    /// Technical scan summary retained for Activity Log and Diagnostics.
+    pub diag_text: String,
+    pub started_at: Option<f64>,
+    pub completed_at: Option<f64>,
+    pub started_while_unavailable: bool,
+    pub cloud_recovered_during: bool,
+    /// Start of the current uninterrupted healthy Cloud + live telemetry interval after completion.
+    pub healthy_since: Option<f64>,
+    pub dismissed: bool,
+}
+
+impl BleCheckState {
+    pub fn is_visible(&self) -> bool {
+        !self.dismissed
+            && !self.user_text.is_empty()
+            && self.outcome != BleCheckOutcome::None
+    }
+
+    pub fn clear_visible(&mut self) {
+        self.dismissed = true;
+        self.healthy_since = None;
+    }
+
+    pub fn cancel_active(&mut self) {
+        if self.outcome == BleCheckOutcome::Checking {
+            self.outcome = BleCheckOutcome::Cancelled;
+            self.user_text = "Bluetooth check cancelled.".into();
+            self.diag_text = "Passive Bluetooth check cancelled".into();
+            self.healthy_since = None;
+            self.dismissed = true;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +278,26 @@ pub enum AsyncUiResult {
     FeedbackOnly {
         feedback: String,
     },
+    /// Kind and number of an error, for the log. The user reads the sentence.
+    Technical(String),
+}
+
+const SETUP_NOT_CHECKED: &str =
+    "The setup could not be checked. Nothing was changed. Try again; if it stays, restart the app.";
+
+/// The sentence for the user. The technical words go to the log.
+pub(crate) fn told(tx: &mpsc::UnboundedSender<AsyncUiResult>, what: &str, e: &x783_cloud::CloudError) -> String {
+    let _ = tx.send(AsyncUiResult::Technical(format!("ERROR {what}: {}", e.technical())));
+    e.explain()
+}
+
+/// Without an answer the charger may be removed already.
+fn removal_failed(name: &str, why: &str, e: &x783_cloud::CloudError) -> String {
+    if e.leaves_open() {
+        format!("Not confirmed: the removal of \"{name}\". Refresh shows whether it is still listed.")
+    } else {
+        format!("\"{name}\" was not removed. {why}")
+    }
 }
 
 pub fn build_onboarding_context(managed: &ManagedAccountApi) -> Result<AccountContext, String> {
@@ -328,6 +425,7 @@ pub struct TftCacheKey {
 
 mod diagnostics;
 mod display_studio;
+mod feedback;
 mod overview;
 mod studio;
 
@@ -356,6 +454,7 @@ pub struct AppController {
     pub trace: DisplayTrace,
     pub http_transport: Arc<dyn x783_cloud::HttpTransport>,
     pub ble_radio: Arc<dyn BleRadio>,
+    pub setup_servers: crate::setup::SetupServers,
     pub accounts: Arc<AccountSessionManager>,
     pub auth_broker: Arc<AuthBroker>,
     pub transport: ActiveTransport,
@@ -395,6 +494,15 @@ pub struct AppController {
     confirm_surface: Surface,
     pub mode_busy: bool,
     pub mode_status_text: String,
+    mode_change: Option<ModeChange>,
+    notices: Vec<Notice>,
+    unsaved: feedback::Unsaved,
+    /// The settings file could not be read, so it is not overwritten.
+    settings_untouched: bool,
+    csv_health: feedback::CsvHealth,
+    /// Why *Start with Windows* is not as it was asked for.
+    autostart_note: String,
+    sessions_checked: Instant,
     pub brightness_pct: u8,
     pub sleep_timer_min: u8,
     pub clock_enabled: bool,
@@ -404,6 +512,7 @@ pub struct AppController {
     pub stored_wallpapers: Vec<String>,
     pub ble_probe_busy: bool,
     pub ble_probe_result: String,
+    pub ble_check: BleCheckState,
     pub account_busy: bool,
     pub account_feedback: String,
     /// What became of the last download or import of the setup component, for its own card.
@@ -447,7 +556,7 @@ pub struct AppController {
     pub wp_duplicate_detected: bool,
     pub wp_replace: Option<ReplaceQuestion>,
     pub wallpaper_thumbs: HashMap<String, Option<slint::Image>>,
-    pub wallpaper_screen_rgb: HashMap<String, Option<image::RgbImage>>,
+    pub wallpaper_screen_rgb: HashMap<String, (image::RgbImage, bool)>,
     pub setup: SetupFlowState,
     pub activity: ActivityLog,
     pub last_tray_icon_key: Option<(i32, UiHealth, TrayLoad, u32)>,
@@ -471,6 +580,11 @@ pub struct AppController {
     pub simulation_notice: String,
 }
 
+/// `head`, and what is known about it.
+fn noted(head: &str, detail: &str) -> String {
+    if detail.is_empty() { head.into() } else { format!("{head}: {detail}") }
+}
+
 impl AppController {
     pub fn new(paths: RuntimePaths, dark_override: Option<bool>) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -482,7 +596,7 @@ impl AppController {
 
         let _ = std::fs::create_dir_all(&paths.settings_dir);
         let _ = std::fs::create_dir_all(&paths.local_dir);
-        let mut settings = config::load(&paths.settings_dir);
+        let (mut settings, settings_state) = config::load_checked(&paths.settings_dir);
         let mut appearance = appearance::load(&paths.settings_dir);
         if let Some(d) = dark_override {
             appearance.dark = d;
@@ -546,6 +660,7 @@ impl AppController {
             trace,
             http_transport,
             ble_radio,
+            setup_servers: Default::default(),
             accounts,
             auth_broker,
             transport,
@@ -582,6 +697,13 @@ impl AppController {
             confirm_surface: Surface::Dashboard,
             mode_busy: false,
             mode_status_text: "Not read yet".into(),
+            mode_change: None,
+            notices: Vec::new(),
+            unsaved: feedback::Unsaved::default(),
+            settings_untouched: false,
+            csv_health: feedback::CsvHealth::default(),
+            autostart_note: String::new(),
+            sessions_checked: Instant::now(),
             brightness_pct: 80,
             sleep_timer_min: 5,
             clock_enabled: true,
@@ -591,6 +713,7 @@ impl AppController {
             stored_wallpapers: BUILTIN_IDS.iter().map(|s| (*s).to_string()).collect(),
             ble_probe_busy: false,
             ble_probe_result: String::new(),
+            ble_check: BleCheckState::default(),
             account_busy: false,
             account_feedback: String::new(),
             material_note: String::new(),
@@ -654,6 +777,7 @@ impl AppController {
         // The preference survives restarts, so the writer has to be started here as well.
         ctrl.apply_csv_preference();
         ctrl.push_log(format!("APP {APP_VERSION} started"));
+        ctrl.tell_about_settings(settings_state);
         ctrl
     }
 
@@ -722,7 +846,12 @@ impl AppController {
             return;
         }
         self.settings.store_active();
-        let _ = config::save(&self.settings, &self.paths.settings_dir);
+        // Never over a file that nobody could read
+        if self.settings_untouched {
+            return;
+        }
+        let res = config::save(&self.settings, &self.paths.settings_dir);
+        self.settings_saved(res);
     }
 
     pub fn push_log(&mut self, line: impl Into<String>) {
@@ -815,7 +944,7 @@ impl AppController {
 
     /// Connect with the night hint already set: the engine decides on its first online status,
     /// before the next 1 Hz tick, whether to hold back routine queries.
-    fn connect_backend(&mut self) {
+    pub(crate) fn connect_backend(&mut self) {
         let ctx = self.display_tick_ctx(self.now());
         let expected = self.display.night_pause_expected(&ctx, &self.settings);
         let backend = self.transport.as_backend_mut();
@@ -926,6 +1055,10 @@ impl AppController {
         if self.readings_suspended() {
             return UiHealth::Paused;
         }
+        // The latest reading is one of the connection before: it says nothing about this one
+        if self.telemetry.connection.pending().is_some() {
+            return UiHealth::Connecting;
+        }
         let now = self.now();
         let stale_after = if self.is_cloud_mode() {
             (self.settings.cloud_poll_interval * 3.0).max(35.0)
@@ -981,23 +1114,21 @@ impl AppController {
         for ev in cloud_events {
             match ev {
                 CloudEvent::StateChanged { state, detail } => {
-                    self.push_log(format!("STATE {} · {detail}", state.as_str()));
+                    self.push_log(noted(&format!("STATE {}", state.as_str()), &detail));
                     self.on_conn_state(state, &detail, mono, now);
                 }
                 CloudEvent::DeviceState(st) => {
                     self.apply_device_state(st, now);
                 }
                 CloudEvent::PortSnapshot { snapshot, .. } => {
-                    // Any quiet policy: the gap after this reading is planned, not lost data.
-                    let paused = self.display.monitoring_paused();
-                    let _ = self.telemetry.on_ports(snapshot, paused);
+                    self.record_reading(snapshot);
                 }
                 CloudEvent::WriteOutcome {
                     kind,
                     stage,
                     detail,
                 } => {
-                    self.apply_write_outcome(&kind, stage.as_str(), stage == WriteOutcomeStage::Applying, &detail, now);
+                    self.apply_write_outcome(&kind, stage.as_str(), &detail, now);
                 }
                 CloudEvent::ClockInit(rec) => {
                     self.push_log(format!("CLOCK SET 06 [{}] {}", rec.status, rec.detail));
@@ -1031,16 +1162,14 @@ impl AppController {
                     if state != ConnState::Connected {
                         self.ble_rssi = None;
                     }
-                    self.push_log(format!("BLE {} · {detail}", state.as_str()));
+                    self.push_log(noted(&format!("BLE {}", state.as_str()), &detail));
                     self.on_conn_state(state, &detail, mono, now);
                 }
                 BleEvent::DeviceState(st) => {
                     self.apply_device_state(st, now);
                 }
                 BleEvent::PortSnapshot { snapshot, .. } => {
-                    // Any quiet policy: the gap after this reading is planned, not lost data.
-                    let paused = self.display.monitoring_paused();
-                    let _ = self.telemetry.on_ports(snapshot, paused);
+                    self.record_reading(snapshot);
                 }
                 BleEvent::Rssi { rssi, .. } => {
                     self.ble_rssi = Some(rssi);
@@ -1050,7 +1179,7 @@ impl AppController {
                     stage,
                     detail,
                 } => {
-                    self.apply_write_outcome(&kind, stage.as_str(), stage == BleWriteStage::Applying, &detail, now);
+                    self.apply_write_outcome(&kind, stage.as_str(), &detail, now);
                 }
                 BleEvent::ClockInit(rec) => {
                     self.push_log(format!("BLE CLOCK SET 06 [{}] {}", rec.status, rec.detail));
@@ -1061,10 +1190,10 @@ impl AppController {
                     self.brightness_pct = level;
                     let effects = self.display.on_brightness_report(level, ts, &mut self.settings);
                     self.apply_display_effects(effects);
-                    self.push_log(format!("BLE RX EE 01 · charger brightness {level}%"));
+                    self.push_log(format!("BLE RX EE 01: charger brightness {level}%"));
                 }
                 BleEvent::PictureStatus { ok, .. } => {
-                    self.push_log(format!("BLE RX EE 07 · picture status ok={ok}"));
+                    self.push_log(format!("BLE RX EE 07: picture status ok={ok}"));
                 }
                 BleEvent::FrameLog {
                     dir,
@@ -1073,7 +1202,7 @@ impl AppController {
                     ts,
                 } => {
                     self.trace.frame(dir, &raw_hex, &note, ts, "bluetooth");
-                    self.push_log(format!("BLE {} · {note}", dir.to_ascii_uppercase()));
+                    self.push_log(format!("BLE {}: {note}", dir.to_ascii_uppercase()));
                 }
                 BleEvent::Diagnostic(line) => {
                     self.push_log(line);
@@ -1086,23 +1215,11 @@ impl AppController {
 
         // Drain passive BLE availability probe results
         while let Ok(res) = self.probe_rx.try_recv() {
-            self.ble_probe_busy = false;
-            self.ble_probe_result = match res.outcome.as_str() {
-                "found" => match res.rssi {
-                    Some(r) => format!("Found nearby · {r} dBm · listen-only passive advert"),
-                    None => "Found nearby · listen-only passive advert".into(),
-                },
-                "not_found" => format!(
-                    "Not detected in {:.0} s ({} other devices heard)",
-                    res.window_s, res.others_heard
-                ),
-                "adapter" => format!("Bluetooth unavailable · {}", res.detail),
-                "cancelled" => "Passive Bluetooth check cancelled".into(),
-                _ => format!("Passive check error · {}", res.detail),
-            };
-            self.push_log(format!("BLE PROBE: {}", self.ble_probe_result));
-            self.last_probe = Some(res.to_snapshot());
+            self.handle_ble_probe_result(res, now);
         }
+        self.tick_ble_check(now);
+        self.tick_mode_change(now);
+        self.tick_notices(now);
 
         // Bluetooth watchdog (matches `TelemetryStore::check_bluetooth_watchdog`)
         if !self.is_cloud_mode()
@@ -1145,8 +1262,18 @@ impl AppController {
         self.show_requested_display();
     }
 
+    /// One reading of the ports, for the history, the sessions and the recording.
+    pub fn record_reading(&mut self, snapshot: x783_protocol::PortSnapshot) {
+        // Any quiet policy: the gap after this reading is planned, not lost data.
+        let paused = self.display.monitoring_paused();
+        let at = snapshot.timestamp;
+        let (_, failed) = self.telemetry.on_ports(snapshot, paused);
+        self.note_csv(failed, at);
+    }
+
     fn apply_device_state(&mut self, st: x783_protocol::StateSnapshot, now: f64) {
         self.mirror_device_state(&st);
+        self.settle_mode_change(&st, now);
         let effects = self.display.on_state(&st, &mut self.settings, now);
         self.telemetry.on_state(st);
         self.apply_display_effects(effects);
@@ -1172,6 +1299,10 @@ impl AppController {
         if let Some(ss) = st.screensaver.as_ref().filter(|ss| !ss.stored.is_empty()) {
             self.stored_wallpapers = ss.stored.clone();
         }
+        self.mirror_mode(st);
+    }
+
+    fn mirror_mode(&mut self, st: &x783_protocol::StateSnapshot) {
         self.active_mode = match st.mode_code {
             0x00 => 0,
             0x01 => 1,
@@ -1181,7 +1312,9 @@ impl AppController {
             }
             _ => self.active_mode,
         };
-        self.mode_status_text = format!("Verified · {}", st.mode_label);
+        if !self.mode_busy {
+            self.mode_status_text = format!("{} (verified)", st.mode_label);
+        }
     }
 
     fn mirror_display_settings(&mut self, st: &x783_protocol::StateSnapshot) {
@@ -1205,24 +1338,12 @@ impl AppController {
         &mut self,
         kind: &str,
         stage_str: &str,
-        applying: bool,
         detail: &str,
         now: f64,
     ) {
         self.push_log(format!("WRITE {kind} [{stage_str}] {detail}"));
         if kind == "mode" {
-            self.mode_busy = applying;
-            self.mode_status_text = match stage_str {
-                "applying" => format!("Applying… ({detail})"),
-                "confirmed" => format!(
-                    "Verified · {}",
-                    MODE_LABELS[self.active_mode.clamp(0, 3) as usize]
-                ),
-                "failed" => format!("Failed · {detail}"),
-                "unknown" => "Uncertain (not resent)".into(),
-                "busy" => "Busy".into(),
-                _ => detail.to_string(),
-            };
+            self.mode_change_result(stage_str, detail, now);
         } else if kind == "brightness" {
             let ctx = self.display_tick_ctx(now);
             let last = self.telemetry.last_state.clone();
@@ -1330,7 +1451,7 @@ impl AppController {
                     self.push_log(text);
                 }
                 DisplayEffect::TraceRequest { origin, kind, value } => {
-                    self.push_log(format!("REQUEST {kind} = {value} · {origin}"));
+                    self.push_log(format!("REQUEST {kind} = {value} ({origin})"));
                 }
                 DisplayEffect::TraceNote { what, policy } => {
                     self.push_log(format!("POLICY {what}: {policy}"));
@@ -1410,8 +1531,7 @@ impl AppController {
             2 => (0x03, Some(0x01)),
             _ => (0x03, Some(0x05)),
         };
-        self.mode_busy = true;
-        self.mode_status_text = format!("Applying {}…", MODE_LABELS[target as usize]);
+        self.mode_change_started(target);
         self.transport
             .as_backend_mut()
             .request_mode_change(code, mask);
@@ -1621,15 +1741,29 @@ impl AppController {
                 "SWITCH BLOCKED: {} {RELEASE_ACTION}",
                 self.unreleased_ble_reason
             ));
-            return;
-        }
-        if !self.ble_probe.stop(7.0) {
-            self.push_log(
-                "The Bluetooth check is still stopping. Try again in a few seconds.",
+            self.raise_notice(
+                NoticeKind::Connection,
+                "Not changed to Bluetooth: Windows still holds the last Bluetooth connection. Close the app and start it again.".into(),
+                Some(120.0),
             );
             return;
         }
+        if !self.ble_probe.stop(7.0) {
+            self.push_log("SWITCH BLOCKED: the Bluetooth check is still ending");
+            self.raise_notice(
+                NoticeKind::Connection,
+                "The connection was not changed yet: a Bluetooth check is still ending. Try again in a few seconds.".into(),
+                Some(60.0),
+            );
+            return;
+        }
+        self.clear_notice(NoticeKind::Connection);
         self.ble_probe_busy = false;
+        self.ble_check.cancel_active();
+        if target_kind == TransportKind::Bluetooth {
+            self.ble_check.clear_visible();
+            self.ble_probe_result.clear();
+        }
 
         // From here on the old transport stops. The change counts as made with the first new reading.
         self.telemetry.connection.request(target_kind, self.now());
@@ -1661,6 +1795,7 @@ impl AppController {
         }
 
         // Drop previous engine completely BEFORE constructing the next one.
+        self.finish_open_changes();
         self.cloud_rx = None;
         self.ble_rx = None;
         self.ble_rssi = None;
@@ -1727,14 +1862,21 @@ impl AppController {
                 if !self.autostart_editable() {
                     return;
                 }
-                self.settings.autostart_enabled = !self.settings.autostart_enabled;
-                let res = sync_autostart(self.settings.autostart_enabled, true);
+                let wanted = !self.settings.autostart_enabled;
+                let res = sync_autostart(wanted, true);
                 self.push_log(format!("AUTOSTART: {}", res.message));
+                self.autostart_result(wanted, &res);
                 self.save_settings();
             }
             "csv" => {
+                #[cfg(simulator)]
+                if self.simulated() {
+                    self.simulation_notice = "Simulated readings are never written to CSV files.".into();
+                    return;
+                }
                 self.settings.csv_enabled = !self.settings.csv_enabled;
                 self.apply_csv_preference();
+                self.check_csv_now();
                 self.save_settings();
             }
             "mode_cloud" => {
@@ -1758,21 +1900,70 @@ impl AppController {
         }
     }
 
-    pub fn run_ble_probe(&mut self) {
+    /// Whether the contextual Check Bluetooth action is applicable in the current mode.
+    pub fn can_check_bluetooth(&self) -> bool {
+        self.is_cloud_mode() && self.settings.active().is_some()
+    }
+
+    /// True only when Cloud connectivity AND fresh live power telemetry are both healthy.
+    pub fn cloud_and_telemetry_healthy(&self) -> bool {
+        self.is_cloud_mode()
+            && self.telemetry.conn_state == ConnState::Connected
+            && self.ui_health() == UiHealth::Live
+    }
+
+    /// Start a listen-only passive Bluetooth check. Prevents overlapping checks at the controller
+    /// level and never opens a Bluetooth connection or switches transports.
+    pub fn run_ble_probe(&mut self) -> bool {
+        if self.ble_probe_busy || self.ble_probe.is_busy() {
+            return false;
+        }
+        let now = self.now();
         if self.simulated() {
-            self.ble_probe_result =
-                "Not available while telemetry is simulated.".into();
-            return;
+            self.ble_check = BleCheckState {
+                outcome: BleCheckOutcome::Unavailable,
+                user_text: "Bluetooth check is not available while telemetry is simulated.".into(),
+                diag_text: "Skipped: telemetry is simulated".into(),
+                started_at: Some(now),
+                completed_at: Some(now),
+                started_while_unavailable: self.ui_health() == UiHealth::Unavailable,
+                cloud_recovered_during: false,
+                healthy_since: None,
+                dismissed: false,
+            };
+            self.ble_probe_result = self.ble_check.user_text.clone();
+            return false;
         }
         if !self.is_cloud_mode() {
-            self.ble_probe_result =
-                "Passive Bluetooth check is only used in UGREEN Cloud mode (direct BLE is already active).".into();
-            return;
+            self.ble_check = BleCheckState {
+                outcome: BleCheckOutcome::Unavailable,
+                user_text: "You are already connected over Bluetooth.".into(),
+                diag_text: "Skipped: direct Bluetooth transport is active".into(),
+                started_at: Some(now),
+                completed_at: Some(now),
+                started_while_unavailable: false,
+                cloud_recovered_during: false,
+                healthy_since: None,
+                dismissed: false,
+            };
+            self.ble_probe_result = self.ble_check.user_text.clone();
+            return false;
         }
         let target = self.settings.active_data.address.clone();
         if target.trim().is_empty() {
-            self.ble_probe_result = "No charger Bluetooth address configured.".into();
-            return;
+            self.ble_check = BleCheckState {
+                outcome: BleCheckOutcome::Unavailable,
+                user_text: "No charger Bluetooth address is saved.".into(),
+                diag_text: "Skipped: no configured charger Bluetooth address".into(),
+                started_at: Some(now),
+                completed_at: Some(now),
+                started_while_unavailable: self.ui_health() == UiHealth::Unavailable,
+                cloud_recovered_during: false,
+                healthy_since: None,
+                dismissed: false,
+            };
+            self.ble_probe_result = self.ble_check.user_text.clone();
+            return false;
         }
         let tx = self.probe_tx.clone();
         if self
@@ -1781,20 +1972,167 @@ impl AppController {
                 let _ = tx.send(res);
             })
         {
-            self.ble_probe_busy = true;
-            self.ble_probe_result =
-                "Listening passively for 12 s (zero BLE connections opened)…".into();
+            self.begin_ble_check_state(now);
+            return true;
+        }
+        false
+    }
+
+    /// Record the start of an active passive Bluetooth check (also used by deterministic tests).
+    pub fn begin_ble_check_state(&mut self, now: f64) {
+        self.ble_probe_busy = true;
+        self.ble_check = BleCheckState {
+            outcome: BleCheckOutcome::Checking,
+            user_text: "Checking nearby Bluetooth without connecting…".into(),
+            diag_text: format!(
+                "Listening passively for {:.0} s (no Bluetooth connection opened)",
+                BLE_PROBE_WINDOW_S
+            ),
+            started_at: Some(now),
+            completed_at: None,
+            started_while_unavailable: !self.cloud_and_telemetry_healthy(),
+            cloud_recovered_during: false,
+            healthy_since: None,
+            dismissed: false,
+        };
+        self.ble_probe_result = self.ble_check.user_text.clone();
+    }
+
+    /// Apply a completed passive Bluetooth probe result without opening any Bluetooth connection.
+    pub fn handle_ble_probe_result(&mut self, res: ProbeResult, now: f64) {
+        self.ble_probe_busy = false;
+        let recovered = self.ble_check.cloud_recovered_during
+            || (self.ble_check.started_while_unavailable
+                && self.is_cloud_mode()
+                && self.telemetry.conn_state == ConnState::Connected
+                && self.ui_health() != UiHealth::Unavailable);
+
+        let (outcome, user_text, diag_text) = match res.outcome.as_str() {
+            "found" => {
+                let user = if recovered {
+                    "Cloud is back online. Charger was detected nearby over Bluetooth, staying on Cloud."
+                } else {
+                    "Charger detected nearby over Bluetooth. No connection was opened."
+                };
+                let diag = match res.rssi {
+                    Some(r) => format!(
+                        "Detected nearby ({r} dBm) in {:.0} s ({} other devices heard); listen-only, no connection opened",
+                        res.window_s, res.others_heard
+                    ),
+                    None => format!(
+                        "Detected nearby in {:.0} s ({} other devices heard); listen-only, no connection opened",
+                        res.window_s, res.others_heard
+                    ),
+                };
+                (BleCheckOutcome::Detected, user.to_string(), diag)
+            }
+            "not_found" => {
+                let user = if recovered {
+                    "Cloud is back online. Charger was not detected nearby over Bluetooth."
+                } else {
+                    "Charger not detected nearby over Bluetooth."
+                };
+                let diag = format!(
+                    "Not detected in {:.0} s ({} other devices heard)",
+                    res.window_s, res.others_heard
+                );
+                (BleCheckOutcome::NotDetected, user.to_string(), diag)
+            }
+            "adapter" => {
+                let user = if recovered {
+                    "Cloud is back online. Bluetooth is unavailable on this PC."
+                } else {
+                    "Bluetooth is unavailable on this PC. It is switched off in Windows, or the PC has none."
+                };
+                (
+                    BleCheckOutcome::Unavailable,
+                    user.to_string(),
+                    noted("Bluetooth unavailable", &res.detail),
+                )
+            }
+            "cancelled" => (
+                BleCheckOutcome::Cancelled,
+                "Bluetooth check cancelled.".to_string(),
+                "Passive Bluetooth check cancelled".to_string(),
+            ),
+            _ => {
+                let user = if recovered {
+                    "Cloud is back online. The Bluetooth check could not finish."
+                } else {
+                    "The Bluetooth check could not finish. Switch Bluetooth off and on in Windows, then try again."
+                };
+                (
+                    BleCheckOutcome::Failed,
+                    user.to_string(),
+                    noted("The check failed", &res.detail),
+                )
+            }
+        };
+
+        self.push_log(format!("BLE PROBE: {diag_text}"));
+        self.last_probe = Some(res.to_snapshot());
+        self.ble_check.outcome = outcome;
+        self.ble_check.user_text = user_text.clone();
+        self.ble_check.diag_text = diag_text;
+        self.ble_check.completed_at = Some(now);
+        self.ble_check.cloud_recovered_during = recovered;
+        self.ble_check.dismissed = false;
+        self.ble_check.healthy_since = self.cloud_and_telemetry_healthy().then_some(now);
+        self.ble_probe_result = user_text;
+    }
+
+    /// Explicitly dismiss a completed Bluetooth check notice (ignored while a check is running).
+    pub fn dismiss_ble_check(&mut self) {
+        if self.ble_probe_busy {
+            return;
+        }
+        self.ble_check.clear_visible();
+        self.ble_probe_result.clear();
+    }
+
+    /// Track Cloud recovery during an active check and expire completed feedback after 60 s of
+    /// continuous healthy Cloud connectivity and live power telemetry.
+    pub fn tick_ble_check(&mut self, now: f64) {
+        if self.ble_probe_busy {
+            if self.ble_check.started_while_unavailable
+                && self.is_cloud_mode()
+                && self.telemetry.conn_state == ConnState::Connected
+                && self.ui_health() != UiHealth::Unavailable
+            {
+                self.ble_check.cloud_recovered_during = true;
+            }
+            return;
+        }
+        if !self.ble_check.is_visible() {
+            return;
+        }
+        if self.cloud_and_telemetry_healthy() {
+            let since = *self.ble_check.healthy_since.get_or_insert(now);
+            if now - since >= BLE_CHECK_HEALTHY_EXPIRY_S {
+                self.ble_check.clear_visible();
+                self.ble_probe_result.clear();
+            }
+        } else {
+            self.ble_check.healthy_since = None;
         }
     }
 
-    pub(crate) fn map_account_devices(&self, chargers: &[AccountChargerEntry]) -> Vec<AccountDeviceData> {
+    fn ble_check_ui_state(&self) -> (bool, i32, String) {
+        if self.ble_check.is_visible() {
+            (true, self.ble_check.outcome.tone(), self.ble_check.user_text.clone())
+        } else {
+            (false, 0, String::new())
+        }
+    }
+
+    pub fn map_account_devices(&self, chargers: &[AccountChargerEntry]) -> Vec<AccountDeviceData> {
         let active_addr = norm_address(&self.settings.active_data.address);
         chargers
             .iter()
             .map(|c| {
                 let is_online = c.online == Some(true);
-                let is_configured =
-                    !active_addr.is_empty() && norm_address(&c.address) == active_addr;
+                let is_configured = c.is_finished()
+                    && !active_addr.is_empty() && norm_address(&c.address) == active_addr;
                 AccountDeviceData {
                     name: c.name.clone().into(),
                     serial: c.device_code.clone().into(),
@@ -1802,8 +2140,10 @@ impl AppController {
                     online_text: match c.online {
                         Some(true) => "Online".into(),
                         Some(false) => "Offline".into(),
+                        None if !c.is_finished() => "Setup not finished. Remove it, then set it up again.".into(),
                         None => "Status unknown".into(),
                     },
+                    unfinished: !c.is_finished(),
                     is_online,
                     is_configured,
                 }
@@ -1823,6 +2163,7 @@ impl AppController {
         if norm.is_empty() {
             return;
         }
+        let another = norm_address(&self.settings.active_data.address) != norm;
         if let Some(existing_id) = self
             .settings
             .profiles
@@ -1837,8 +2178,24 @@ impl AppController {
         }
         self.settings.charger_selection_removed = false;
         self.save_settings();
-        if let Some(cloud) = self.transport.as_cloud() {
-            cloud.set_target_address(&norm);
+        // The engine was built for the charger of that time, on a new installation for none
+        match &mut self.transport {
+            ActiveTransport::Cloud(cloud) => cloud.set_target_address(&norm),
+            ActiveTransport::Bluetooth(ble) => {
+                if another {
+                    ble.disconnect(None);
+                }
+                ble.set_address(&norm, true);
+            }
+            #[cfg(simulator)]
+            ActiveTransport::Simulated(_) => return,
+        }
+        if another {
+            self.telemetry.clear_for_charger_switch(self.settings.acquisition());
+            self.clear_inspector();
+            self.ble_rssi = None;
+            let now = self.now();
+            self.display.configure(&self.settings, now);
         }
     }
 
@@ -1871,7 +2228,8 @@ impl AppController {
                         }
                         if let Some(cloud) = self.transport.as_cloud_mut() {
                             if let Err(e) = cloud.install_session(*stored, gw) {
-                                gateway_note = format!(" Cloud link note: {e}.");
+                                self.push_log(format!("CLOUD LINK failed: {}", e.technical()));
+                                gateway_note = format!(" Cloud monitoring is not connected yet. {}", e.explain());
                             } else {
                                 netpolicy::set_cloud_allowed(true);
                                 cloud.connect();
@@ -1891,7 +2249,7 @@ impl AppController {
                     }
                     GatewayLinkOutcome::NoMatchingCharger | GatewayLinkOutcome::Skipped => {
                         if let Some(err) = gateway_error {
-                            gateway_note = format!(" Gateway link deferred: {err}.");
+                            gateway_note = format!(" Cloud monitoring is not connected yet: {err}");
                         }
                     }
                 }
@@ -2018,7 +2376,8 @@ impl AppController {
                 }
                 if let Some(cloud) = self.transport.as_cloud_mut() {
                     if let Err(e) = cloud.install_session(*stored, gateway) {
-                        self.account_feedback = format!("Could not activate Cloud link: {e}");
+                        self.push_log(format!("CLOUD LINK failed: {}", e.technical()));
+                        self.account_feedback = format!("Cloud monitoring is not connected. {}", e.explain());
                     } else {
                         netpolicy::set_cloud_allowed(true);
                         cloud.connect();
@@ -2157,6 +2516,7 @@ impl AppController {
                 self.pending_journal_banner = still_pending;
                 self.account_feedback = feedback;
             }
+            AsyncUiResult::Technical(line) => self.push_log(line),
             AsyncUiResult::FeedbackOnly { feedback } => {
                 self.account_busy = false;
                 self.recovery_busy = false;
@@ -2255,7 +2615,7 @@ impl AppController {
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncUiResult::SignInFailed {
-                        error: format!("Sign-in failed: {e}"),
+                        error: told(&tx, "sign-in", &e),
                     });
                 }
             }
@@ -2390,8 +2750,8 @@ impl AppController {
                     managed.sign_out();
                     match list_res {
                         Ok(list) => {
-                            let chargers = account_chargers(&list);
-                            let count = chargers.len();
+                            let chargers = listed_chargers(&list);
+                            let count = chargers.iter().filter(|c| c.is_finished()).count();
                             let _ = tx.send(AsyncUiResult::DevicesRefreshed {
                                 chargers,
                                 feedback: if interactive {
@@ -2413,7 +2773,7 @@ impl AppController {
                         }
                         Err(e) => {
                             let _ = tx.send(AsyncUiResult::DevicesRefreshFailed {
-                                error: format!("Could not refresh account inventory: {e}"),
+                                error: format!("The list could not be refreshed. {}", told(&tx, "list of chargers", &e)),
                                 unauthenticated: false,
                                 interactive,
                             });
@@ -2429,7 +2789,7 @@ impl AppController {
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncUiResult::DevicesRefreshFailed {
-                        error: format!("Account check failed: {e}"),
+                        error: format!("The list could not be refreshed. {}", told(&tx, "account", &e)),
                         unauthenticated: false,
                         interactive,
                     });
@@ -2520,7 +2880,7 @@ impl AppController {
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncUiResult::FeedbackOnly {
-                        feedback: format!("Could not link Cloud monitoring: {e}"),
+                        feedback: format!("Cloud monitoring is not connected. {}", told(&tx, "cloud link", &e)),
                     });
                 }
             }
@@ -2569,14 +2929,17 @@ impl AppController {
                         AccountFlowCoordinator::read_devices_with_retry(&managed)
                             .await
                             .ok()
-                            .map(|l| account_chargers(&l))
+                            .map(|l| listed_chargers(&l))
                     } else {
                         None
                     };
                     managed.sign_out();
                     let msg = match res {
-                        Ok(o) => format!("Removed \"{name}\" from UGREEN account ({o:?})."),
-                        Err(e) => format!("Unbind failed: {e}"),
+                        Ok(x783_cloud::UnbindOutcome::AlreadyRemoved) => {
+                            format!("\"{name}\" was not in your UGREEN account any more.")
+                        }
+                        Ok(_) => format!("Removed \"{name}\" from your UGREEN account."),
+                        Err(e) => removal_failed(&name, &told(&tx, "removal", &e), &e),
                     };
                     let _ = tx.send(AsyncUiResult::UnbindFinished {
                         feedback: msg,
@@ -2591,7 +2954,7 @@ impl AppController {
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncUiResult::FeedbackOnly {
-                        feedback: format!("Unbind failed: {e}"),
+                        feedback: format!("\"{name}\" was not removed. {}", told(&tx, "removal", &e)),
                     });
                 }
             }
@@ -2616,6 +2979,8 @@ impl AppController {
         self.clear_inspector();
         self.ble_rssi = None;
         self.mode_status_text = "Not read yet".into();
+        self.mode_change = None;
+        self.mode_busy = false;
         self.save_settings();
         self.account_feedback =
             "Removed charger from this Dashboard (your UGREEN account was not changed).".into();
@@ -2658,7 +3023,7 @@ impl AppController {
                 }
                 Err(e) => {
                     let _ = tx.send(AsyncUiResult::JournalVerifyFinished {
-                        feedback: format!("Could not check setup status: {e}"),
+                        feedback: format!("The setup could not be checked. Nothing was changed. {}", told(&tx, "setup check", &e)),
                         still_pending: true,
                     });
                     return;
@@ -2679,7 +3044,7 @@ impl AppController {
 
             let Ok(journal) = prov.open_journal() else {
                 let _ = tx.send(AsyncUiResult::JournalVerifyFinished {
-                    feedback: "Could not open local setup journal.".into(),
+                    feedback: "The record of the last setup cannot be read. Do not reset the charger. Look in the UGREEN app whether it is listed.".into(),
                     still_pending: true,
                 });
                 return;
@@ -2688,7 +3053,7 @@ impl AppController {
                 ReqwestAccountHttp::new(&ctx.region, false, None, Duration::from_secs(15), true)
             else {
                 let _ = tx.send(AsyncUiResult::JournalVerifyFinished {
-                    feedback: "Could not initialize Cloud verification client.".into(),
+                    feedback: SETUP_NOT_CHECKED.into(),
                     still_pending: true,
                 });
                 return;
@@ -2735,7 +3100,7 @@ impl AppController {
                 ReqwestGatewayTransport::new(&gw_creds.origin, Duration::from_secs(12), true)
             else {
                 let _ = tx.send(AsyncUiResult::JournalVerifyFinished {
-                    feedback: "Could not create gateway verifier.".into(),
+                    feedback: SETUP_NOT_CHECKED.into(),
                     still_pending: true,
                 });
                 return;
@@ -2760,7 +3125,7 @@ impl AppController {
                 ReqwestAccountHttp::new(&ctx.region, false, None, Duration::from_secs(15), true)
             else {
                 let _ = tx.send(AsyncUiResult::JournalVerifyFinished {
-                    feedback: "Could not initialize Cloud verification client.".into(),
+                    feedback: SETUP_NOT_CHECKED.into(),
                     still_pending: true,
                 });
                 return;
@@ -2804,11 +3169,11 @@ impl AppController {
                 .get("version_name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("reviewed");
-            format!("Verified from official UGREEN CONNECT {ver} · Stored securely for this Windows user")
+            format!("Verified from official UGREEN CONNECT {ver}. Stored securely for this Windows user.")
         } else if st.unreadable {
-            "Stored setup file could not be read — click Reset Cache to replace it safely".into()
+            "Stored setup file could not be read. Click Reset Cache to replace it safely.".into()
         } else {
-            "Not downloaded yet — checked automatically if you enroll a new charger over Bluetooth".into()
+            "Not downloaded yet. Checked automatically if you enroll a new charger over Bluetooth.".into()
         }
     }
 
@@ -2913,7 +3278,7 @@ impl AppController {
     fn custom_on_charger(&self) -> Option<Vec<String>> {
         let ss = self.telemetry.last_state.as_ref()?.screensaver.as_ref()?;
         (!ss.stored.is_empty())
-            .then(|| ss.stored.iter().filter(|id| builtin_name(id).is_none()).cloned().collect())
+            .then(|| ss.stored.iter().filter(|id| is_own_picture(id)).cloned().collect())
     }
 
     /// Move the sheet on according to what the charger reports: nothing is called stored or active before.
@@ -3228,13 +3593,13 @@ impl AppController {
             let wid = if self.stored_wallpapers.iter().any(|w| w == "D3M001") { "D3M002" } else { "D3M001" }.to_string();
             let md5_hex = prep.md5_hex.clone();
             let stored_jpeg = prep.stored_jpeg.clone();
-            let cache_dir = self.paths.local_dir.join("wallpapers").join("030002");
-            let _ = download_and_cache_preview_sync_write(&cache_dir, &wid, &stored_jpeg, 0);
             self.wallpaper_thumbs.remove(&wid);
             self.wallpaper_screen_rgb.remove(&wid);
             self.last_tft_cache = None;
             #[cfg(simulator)]
-            self.install_simulated_wallpaper(&wid);
+            self.install_simulated_wallpaper(&wid, &stored_jpeg);
+            #[cfg(not(simulator))]
+            drop(stored_jpeg);
             self.wp_last_uploaded_id = wid;
             self.wp_last_uploaded_md5 = md5_hex;
             self.wp_upload_state = WallpaperUploadState::Uploaded;
@@ -3289,7 +3654,7 @@ impl AppController {
                         stored_jpeg: Vec::new(),
                         duplicate_existing: false,
                         stage_text: String::new(),
-                        error: format!("Account check failed: {e}"),
+                        error: format!("Nothing was uploaded. {}", told(&tx, "upload, account", &e)),
                     });
                     return;
                 }
@@ -3316,7 +3681,7 @@ impl AppController {
                         stored_jpeg: Vec::new(),
                         duplicate_existing: false,
                         stage_text: String::new(),
-                        error: format!("Preflight failed: {e}"),
+                        error: format!("Nothing was uploaded. {}", told(&tx, "upload, check", &e)),
                     });
                     return;
                 }
@@ -3414,7 +3779,7 @@ impl AppController {
                         stored_jpeg: Vec::new(),
                         duplicate_existing: false,
                         stage_text: String::new(),
-                        error: format!("Upload failed: {e}"),
+                        error: format!("The picture was not sent to the charger. {}", told(&tx, "upload", &e)),
                     });
                 }
             }
@@ -3422,7 +3787,7 @@ impl AppController {
     }
 
     pub fn shutdown(&mut self) {
-        self.setup.cancel_background_tasks();
+        self.setup.stop_all();
         let _ = self.ble_probe.stop(2.0);
         self.ble_probe_busy = false;
         let _ = self.transport.as_backend_mut().shutdown(5.0, false);
@@ -3435,7 +3800,8 @@ impl AppController {
     // ------------------------------------------------------------------------- Appearance & Identity Studio
     pub fn save_appearance(&mut self) {
         self.appearance.dark = self.dark;
-        let _ = appearance::save(&self.appearance, &self.paths.settings_dir);
+        let res = appearance::save(&self.appearance, &self.paths.settings_dir);
+        self.appearance_saved(res);
     }
 
     pub fn toggle_dark(&mut self) -> bool {
@@ -3491,13 +3857,24 @@ impl AppController {
         self.save_appearance();
     }
 
-    pub fn toggle_transport_history(&mut self, surface: Surface) {
-        let shown = match surface {
-            Surface::Dashboard => &mut self.appearance.overview_transport,
-            Surface::Flyout => &mut self.appearance.flyout_transport,
-        };
-        *shown = !*shown;
+    /// When the Overview shows its transport history.
+    pub fn set_overview_history(&mut self, display: TransportDisplay) {
+        self.appearance.set_overview_history(display);
         self.save_appearance();
+    }
+
+    /// The same for the Flyout, independently.
+    pub fn set_flyout_history(&mut self, display: TransportDisplay) {
+        self.appearance.set_flyout_history(display);
+        self.save_appearance();
+    }
+
+    /// How the present transport came to be the one in use, also after that has left every graph.
+    pub(super) fn last_change_text(&self, precise: bool) -> Option<String> {
+        let c = self.telemetry.connection.last_change()?;
+        let done = c.completed?;
+        let at = if precise { time_label(done, true) } else { self.seen_at(done, self.now()) };
+        Some(format!("{} → {} at {at}", transport::name(c.from), transport::name(c.to)))
     }
 
     /// What the connection did over the range of `window`, for the graphs.
@@ -3686,8 +4063,12 @@ impl AppController {
     ) -> (PowerVizOutput, Option<TransportHistory>) {
         let current_ports = self.current_port_watts_array();
         let y_max = self.resolve_adaptive_y_max(window.samples, &current_ports);
-        let shown = self.appearance.flyout_transport && self.appearance.visualization.supports_history_scrub();
-        let transport = shown.then(|| self.transport_history(window));
+        let transport = self
+            .appearance
+            .visualization
+            .supports_history_scrub()
+            .then(|| self.transport_history(window))
+            .and_then(|t| t.shown_by(self.appearance.flyout_history));
         let out = render_power_viz(&PowerVizInput {
             style: self.appearance.visualization,
             palette,
@@ -3697,6 +4078,7 @@ impl AppController {
             window_start: window.start,
             window_end: window.end,
             planned_gaps: window.gaps,
+            before: self.telemetry.history.before(window.start, None).map(|(ts, _, how)| (ts, how)),
             transport: transport.as_ref(),
             inspected_port: self.inspected_port,
             y_scale_mode: self.appearance.y_scale_mode,
@@ -3745,7 +4127,7 @@ impl AppController {
         watts_arr
     }
 
-    fn theme_palette_data(&self, pal: &ResolvedPalette, health: UiHealth) -> ThemePaletteData {
+    pub(crate) fn theme_palette_data(&self, pal: &ResolvedPalette, health: UiHealth) -> ThemePaletteData {
         Self::palette_data(pal, health, self.inspected_port)
     }
 
@@ -3891,7 +4273,7 @@ impl AppController {
                 label: ident.label.into(),
                 watts_text: format!("{w:.1} W").into(),
                 watts_num: format!("{w:.1}").into(),
-                va_text: format!("{v:.1} V · {a:.1} A").into(),
+                va_text: format!("{v:.1} V, {a:.1} A").into(),
                 proto: proto.into(),
                 load_ratio: (w / max_w).clamp(0.0, 1.0),
                 active: is_active,
@@ -4000,7 +4382,7 @@ impl AppController {
     }
 
     /// The Session summary's sessions row. A session belongs to one port and runs from plugging in to
-    /// unplugging, so it is independent of both the graph's range and the last hour.
+    /// unplugging, so it is independent of both the graph's range and the last hour, and names its own period.
     fn open_sessions_text(&self) -> (String, String) {
         let sessions: Vec<_> = (0..PORT_COUNT)
             .filter_map(|i| self.telemetry.port_states.get(i)?.session.as_ref())
@@ -4009,12 +4391,12 @@ impl AppController {
             return ("Open sessions".into(), "None".into());
         }
         let wh: f64 = sessions.iter().map(|s| s.energy_wh).sum();
-        let longest = sessions.iter().map(|s| s.duration_s()).fold(0.0, f64::max);
+        let since = sessions.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
         // A lower bound: a session was already running at the first reading, or part of it was not observed.
         let at_least = sessions.iter().any(|s| s.partial || s.incomplete() || s.unmeasured_s > 0.5);
         (
-            format!("Open sessions · {}", sessions.len()),
-            format!("{}{wh:.2} Wh · {}", if at_least { "≥ " } else { "" }, short_duration(longest)),
+            format!("Open sessions ({})", sessions.len()),
+            format!("{}{wh:.2} Wh since {}", if at_least { "≥ " } else { "" }, self.seen_at(since, self.now())),
         )
     }
 
@@ -4025,11 +4407,11 @@ impl AppController {
         let d = &self.settings.active_data;
         let summary = match d.night_mode.as_str() {
             night::MODE_DARK => match d.night_ble_policy.as_str() {
-                night::BLE_SAMPLE => format!("Screen off · reading every {} min", d.night_sample_min),
-                night::BLE_CONTINUOUS => "Screen off · readings continue".into(),
-                _ => "Screen off · readings pause".into(),
+                night::BLE_SAMPLE => format!("Screen off, reading every {} min", d.night_sample_min),
+                night::BLE_CONTINUOUS => "Screen off, readings continue".into(),
+                _ => "Screen off, readings pause".into(),
             },
-            night::MODE_CLOCK if d.night_dim_enabled => format!("Dim clock · {}%", d.night_dim_level),
+            night::MODE_CLOCK if d.night_dim_enabled => format!("Dim clock at {}%", d.night_dim_level),
             night::MODE_CLOCK => "Clock only".into(),
             _ => "No night mode".into(),
         };
@@ -4044,16 +4426,16 @@ impl AppController {
         (summary, self.next_display_change(), note)
     }
 
-    pub fn peak_and_session_text(&self) -> String {
+    /// The peak of the last hour and the energy of the open sessions.
+    pub fn peak_and_session(&self) -> (String, String) {
         let peak = self
             .hour_peak_watts()
-            .map_or_else(|| "—".into(), |w| format!("{w:.1} W"));
-        match self.session_energy() {
-            Some((wh, partial)) => {
-                format!("Peak {peak} · Session {}{wh:.2} Wh", if partial { "≥ " } else { "" })
-            }
-            None => format!("Peak {peak} · No open session"),
-        }
+            .map_or_else(|| "No readings in the last hour".into(), |w| format!("Peak {w:.1} W in the last hour"));
+        let session = match self.session_energy() {
+            Some((wh, partial)) => format!("Session {}{wh:.2} Wh", if partial { "≥ " } else { "" }),
+            None => "No open session".into(),
+        };
+        (peak, session)
     }
 
     fn replace_text(&self, q: &ReplaceQuestion, has_picture: bool) -> String {
@@ -4080,35 +4462,26 @@ impl AppController {
         text
     }
 
-    fn wallpaper_index(&self) -> usize {
-        BUILTIN_IDS
-            .iter()
-            .position(|&id| id.eq_ignore_ascii_case(&self.active_wallpaper_id))
-            .unwrap_or(4)
-    }
-
-    fn load_cached_wallpaper_rgb(&mut self, wid: &str) -> Option<image::RgbImage> {
+    /// The one answer to what a wallpaper looks like: the picture on this PC, otherwise the app's own drawing of a
+    /// built-in one (`true`), otherwise nothing. A drawing gives way as soon as its picture is there.
+    fn wallpaper_picture(&mut self, wid: &str) -> Option<(image::RgbImage, bool)> {
         let key = wid.trim().to_ascii_uppercase();
         if !x783_protocol::valid_wallpaper_id(&key) {
             return None;
         }
-        if let Some(cached) = self.wallpaper_screen_rgb.get(&key) {
-            return cached.clone();
+        let known = self.wallpaper_screen_rgb.get(&key);
+        if let Some((_, false)) = known {
+            return known.cloned();
         }
-        let candidates = [
-            self.paths
-                .local_dir
-                .join("wallpapers")
-                .join("030002")
-                .join(format!("{key}.jpg")),
-            self.paths
-                .shared_lock_dir
-                .join("wallpapers")
-                .join("030002")
-                .join(format!("{key}.jpg")),
-        ];
+        let file = format!("{key}.jpg");
+        let real = [&self.paths.local_dir, &self.paths.shared_lock_dir]
+            .map(|dir| dir.join("wallpapers").join("030002").join(&file));
+        #[cfg(simulator)]
+        let uploaded = self.simulation().and_then(|e| e.pictures.as_ref()).map(|dir| dir.path().join(&file));
+        #[cfg(not(simulator))]
+        let uploaded = None;
         let mut loaded = None;
-        for path in candidates {
+        for path in uploaded.into_iter().chain(real) {
             if !path.is_file() {
                 continue;
             }
@@ -4120,10 +4493,15 @@ impl AppController {
                 break;
             }
         }
-        if loaded.is_some() {
-            self.wallpaper_screen_rgb.insert(key, loaded.clone());
+        if loaded.is_none() && known.is_some() {
+            return known.cloned();
         }
-        loaded
+        let picture = match loaded {
+            Some(rgb) => (rgb, false),
+            None => (wallpaper_art::illustration(&key)?, true),
+        };
+        self.wallpaper_screen_rgb.insert(key, picture.clone());
+        Some(picture)
     }
 
     fn cached_wallpaper_thumb(&mut self, wid: &str) -> Option<slint::Image> {
@@ -4135,8 +4513,8 @@ impl AppController {
             return cached.clone();
         }
         let img = self
-            .load_cached_wallpaper_rgb(&key)
-            .map(|rgb| rgb_image_to_slint_image(&rgb));
+            .wallpaper_picture(&key)
+            .map(|(rgb, _)| rgb_image_to_slint_image(&rgb));
         if img.is_some() {
             self.wallpaper_thumbs.insert(key, img.clone());
         }
@@ -4164,17 +4542,18 @@ impl AppController {
             has_state,
         };
         let wallpaper = if has_state && !screen_off {
-            self.load_cached_wallpaper_rgb(&key.wallpaper_id)
+            self.wallpaper_picture(&key.wallpaper_id)
         } else {
             None
         };
+        // Without a picture there is a neutral backdrop, which is no original either
+        let illustration = has_state && !screen_off && wallpaper.as_ref().is_none_or(|w| w.1);
         // A wallpaper that was not on disk yet is picked up as soon as it is.
-        let cached = (key, wallpaper.is_some());
+        let cached = (key, illustration);
         if self.last_tft_cache.as_ref() != Some(&cached) || self.cached_tft.is_none() {
             self.cached_tft = Some(match wallpaper {
-                Some(rgb) => render_tft_from_rgb(&rgb, self.brightness_pct),
+                Some((rgb, _)) => render_tft_from_rgb(&rgb, self.brightness_pct),
                 None => render_tft_backdrop(
-                    self.wallpaper_index(),
                     &self.active_wallpaper_id,
                     self.brightness_pct,
                     screen_off,
@@ -4188,12 +4567,15 @@ impl AppController {
         let writing = self.display.setting_ops.busy()
             || self.display.brightness.in_flight.is_some()
             || self.display.night.in_flight.is_some();
-        let caption = if !has_state {
-            "No settings read from the charger yet".into()
+        // What the picture stands for, and separately what that says about the screen itself
+        let live_conn = self.telemetry.conn_state == ConnState::Connected
+            && !matches!(self.ui_health(), UiHealth::Unavailable | UiHealth::Disconnected);
+        let (caption, caption_note): (String, String) = if !has_state {
+            ("No settings read from the charger yet".into(), String::new())
         } else if writing {
-            "Not confirmed yet · applying a change".into()
+            ("Not confirmed yet".into(), "Applying a change".into())
         } else if screen_off {
-            "Expected off · not observed".into()
+            ("Expected off".into(), "Screen not observed".into())
         } else {
             let read = self
                 .telemetry
@@ -4201,73 +4583,49 @@ impl AppController {
                 .as_ref()
                 .map(|st| self.seen_at(st.timestamp, now))
                 .unwrap_or_default();
-            if self.telemetry.conn_state == ConnState::Connected {
-                format!("Reported {read} · screen not observed")
+            if live_conn {
+                (format!("Reported {read}"), "Screen not observed".into())
             } else {
-                format!("Last known settings · read {read}")
+                ("Last known settings".into(), format!("Read {read}"))
             }
         };
-        let confirmed = !writing && !screen_off && self.telemetry.conn_state == ConnState::Connected;
+        let confirmed = !writing && !screen_off && live_conn;
         let evidence = match (has_state, confirmed) {
             (false, _) => 0,
             (true, true) => 1,
             (true, false) => 2,
         };
-        let caption = if self.simulated() && has_state { format!("Simulated · {caption}") } else { caption };
+        let caption = if self.simulated() && has_state { format!("{caption} (simulated)") } else { caption };
         ChargerDisplayData {
             image: self.cached_tft.clone().unwrap_or_default(),
             clock_text: clock_text.into(),
             date_text: date_text.into(),
             caption: caption.into(),
+            caption_note: caption_note.into(),
             evidence,
             has_state,
+            illustration,
             clock_enabled: self.clock_enabled,
             left_aligned: self.clock_style == 1,
             screen_off,
         }
     }
 
-    fn transport_pill_text(&self, health: UiHealth) -> String {
-        let mode = if self.is_cloud_mode() { "Cloud" } else { "Bluetooth" };
-        match health {
-            UiHealth::Live => {
-                if self.is_cloud_mode() {
-                    let lat = self
-                        .transport
-                        .as_cloud()
-                        .map_or(0.0, |c| c.stats().summary().median_ms);
-                    if lat > 0.5 {
-                        format!("Cloud · {lat:.0} ms")
-                    } else {
-                        "Cloud · Live".into()
-                    }
-                } else if let Some(rssi) = self.ble_rssi {
-                    format!("BLE · {rssi} dBm")
-                } else {
-                    "Bluetooth · Live".into()
-                }
-            }
-            UiHealth::Stale => format!("{mode} · Delayed"),
-            UiHealth::Paused if self.monitoring.policy == night::BLE_SAMPLE => {
-                format!("{mode} · Sampling")
-            }
-            UiHealth::Paused => format!("{mode} · Paused"),
-            UiHealth::Unavailable => format!("{mode} · Offline"),
-            UiHealth::Connecting => {
-                if self.telemetry.conn_state == ConnState::Reconnecting {
-                    format!("{mode} · Reconnecting")
-                } else {
-                    format!("{mode} · Connecting")
-                }
-            }
-            UiHealth::Disconnected => {
-                if self.settings.active().is_some() {
-                    format!("{mode} · Disconnected")
-                } else {
-                    "Not Set Up".into()
-                }
-            }
-        }
+    /// The transport in use, and the state of its connection in a word that follows the name. A healthy connection needs
+    /// none: the green dot says it, and the accessible label in words. Latency and signal are in Devices and Diagnostics.
+    fn transport_pill(&self, health: UiHealth) -> (&'static str, &'static str) {
+        let state = match health {
+            UiHealth::Live => "",
+            UiHealth::Stale => "delayed",
+            UiHealth::Paused if self.monitoring.policy == night::BLE_SAMPLE => "sampling",
+            UiHealth::Paused => "paused",
+            UiHealth::Unavailable => "offline",
+            UiHealth::Connecting if self.telemetry.conn_state == ConnState::Reconnecting => "reconnecting",
+            UiHealth::Connecting => "connecting",
+            UiHealth::Disconnected if self.settings.active().is_none() => return ("Not Set Up", ""),
+            UiHealth::Disconnected => "disconnected",
+        };
+        (transport::name(self.transport.kind()), state)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4301,9 +4659,9 @@ impl AppController {
             let is_planned = is_in_planned_gap(fts, planned_gaps)
                 || samples.iter().any(|s| s.planned_gap && (s.timestamp - fts).abs() <= 2.5);
             let cap = if is_planned {
-                format!("Readings paused · {when}")
+                format!("Readings paused {when}")
             } else {
-                format!("No sample · {when}")
+                format!("No sample {when}")
             };
             let (m1l, m2l) = if port.is_none() {
                 ("Load".into(), "Headroom".into())
@@ -4327,7 +4685,7 @@ impl AppController {
                 if clean == "now" {
                     String::new()
                 } else {
-                    format!(" · {clean} ago")
+                    format!(" {clean} ago")
                 }
             }
             _ => String::new(),
@@ -4362,7 +4720,7 @@ impl AppController {
             None => total,
         };
         let cap = if health == UiHealth::Stale && focus_idx.is_none() {
-            format!("{base_cap} · delayed")
+            format!("{base_cap} (delayed)")
         } else {
             base_cap
         };
@@ -4387,119 +4745,179 @@ impl AppController {
         (cap, format!("{w:.1}"), true, m1l, m1v, m2l, m2v)
     }
 
-    fn flyout_reading_age(&self, health: UiHealth, samples: &[ChartSample], end: f64) -> SharedString {
-        let clock = |at, now| self.display.night.format_time(at, now);
-        Self::reading_age(health, samples, end, self.settings.effective_poll_interval(), &clock)
-    }
-
-    fn reading_age(
-        health: UiHealth,
-        samples: &[ChartSample],
-        end: f64,
-        poll: f64,
-        clock: &dyn Fn(f64, f64) -> String,
-    ) -> SharedString {
-        let cadence = crate::power_viz::overview::observed_cadence(samples).unwrap_or(poll);
-        let Some(age) = samples.last().map(|s| (end - s.timestamp).max(0.0)) else {
-            return SharedString::new();
-        };
+    /// Charging mode status text aligned with current telemetry health so offline, delayed,
+    /// paused or disconnected states clearly show last-known state rather than live verification.
+    pub fn displayed_mode_status(&self, health: UiHealth) -> String {
+        if self.mode_busy {
+            return self.mode_status_text.clone();
+        }
+        if !self.has_device_state() {
+            return "Not read yet".into();
+        }
+        if !self.mode_status_text.ends_with("(verified)") && self.mode_status_text != "Not read yet" {
+            return self.mode_status_text.clone();
+        }
+        let label = self
+            .telemetry
+            .last_state
+            .as_ref()
+            .map(|st| st.mode_label.as_str())
+            .or_else(|| MODE_LABELS.get(self.active_mode as usize).copied())
+            .unwrap_or("Adaptive");
         match health {
-            UiHealth::Paused => format!("Last reading {}", clock(end - age, end)).into(),
-            UiHealth::Stale => format!("Delayed · {age:.0}s ago").into(),
-            UiHealth::Live if age > cadence * 1.5 + 2.0 => format!("Waiting · {age:.0}s ago").into(),
-            UiHealth::Live => format!("Updated {age:.0}s ago · ~{cadence:.0}s").into(),
-            _ => SharedString::new(),
+            UiHealth::Live => format!("{label} (verified)"),
+            UiHealth::Stale => format!("{label} (last known, delayed)"),
+            UiHealth::Paused => format!("{label} (last known, paused)"),
+            UiHealth::Unavailable | UiHealth::Disconnected | UiHealth::Connecting => {
+                format!("{label} (last known)")
+            }
         }
     }
 
-    fn flyout_graph_message(
-        style: VizStyle,
-        port: Option<usize>,
-        health: UiHealth,
-        samples: &[ChartSample],
-    ) -> SharedString {
-        if !style.supports_history_scrub() {
-            return SharedString::new();
+    /// How current the readings are, in two parts: the state, and what follows it where there is room. A change of transport or a loss
+    /// that still goes on is named here, whatever range the graph shows and whether or not its history is shown.
+    pub(super) fn reading_status(&self, health: UiHealth, samples: &[ChartSample], end: f64) -> (String, String) {
+        let now = self.now();
+        if self.telemetry.connection.pending().is_some() {
+            return self.connection_problem().unwrap_or_default();
         }
-        if samples.is_empty() {
-            return if health as i32 >= 2 { "No readings in this range" } else { "Waiting for readings" }.into();
+        match health {
+            UiHealth::Live => {
+                let r = Self::reading_age(health, samples, end, &|at| self.seen_at(at, now));
+                if r.0.is_empty() {
+                    ("Waiting for readings".into(), String::new())
+                } else {
+                    r
+                }
+            }
+            UiHealth::Stale => {
+                let r = Self::reading_age(health, samples, end, &|at| self.seen_at(at, now));
+                if !r.0.is_empty() {
+                    r
+                } else if let Some(p) = &self.telemetry.last_ports {
+                    ("Delayed".into(), format!(", last reading {}", self.seen_at(p.timestamp, now)))
+                } else {
+                    ("Delayed".into(), String::new())
+                }
+            }
+            UiHealth::Paused => {
+                let r = Self::reading_age(health, samples, end, &|at| self.seen_at(at, now));
+                if !r.0.is_empty() {
+                    r
+                } else if let Some(p) = &self.telemetry.last_ports {
+                    (format!("Last reading {}", self.seen_at(p.timestamp, now)), String::new())
+                } else {
+                    ("Readings paused".into(), String::new())
+                }
+            }
+            UiHealth::Unavailable | UiHealth::Connecting | UiHealth::Disconnected => {
+                self.connection_problem().unwrap_or_else(|| {
+                    match &self.telemetry.last_ports {
+                        Some(p) => (
+                            "No current readings".into(),
+                            format!(" (last one {})", self.seen_at(p.timestamp, now)),
+                        ),
+                        None => (
+                            match health {
+                                UiHealth::Unavailable => "Charger offline".into(),
+                                UiHealth::Connecting => "Connecting".into(),
+                                UiHealth::Disconnected => "Not connected".into(),
+                                _ => String::new(),
+                            },
+                            String::new(),
+                        ),
+                    }
+                })
+            }
         }
-        let idle = samples.iter().all(|s| {
-            port.map_or(s.total, |p| s.ports[p.min(PORT_COUNT - 1)]) <= 0.05
-        });
-        if idle && health as i32 <= 1 { "No power drawn".into() } else { SharedString::new() }
     }
 
-    /// The line below the large reading. `state` replaces it while there is no current reading.
-    fn hero_note(
+    /// A change of transport that has not delivered a reading, or a connection that has not come back, and since when.
+    pub(super) fn connection_problem(&self) -> Option<(String, String)> {
+        let log = &self.telemetry.connection;
+        let (what, at) = if let Some(c) = log.pending() {
+            (format!("Switching to {}", transport::name(c.to)), c.requested)
+        } else {
+            let l = log.ongoing_loss()?;
+            let what = match l.cause {
+                LossCause::Requested => "Disconnected".into(),
+                _ => format!("{} connection lost", transport::name(l.transport)),
+            };
+            (what, l.at)
+        };
+        Some((what, format!(" since {}", self.seen_at(at, self.now()))))
+    }
+
+    /// The same for readings that arrive or are paused. The interval is the one between the readings, never the setting.
+    fn reading_age(health: UiHealth, samples: &[ChartSample], end: f64, clock: &dyn Fn(f64) -> String) -> (String, String) {
+        let Some(last) = samples.iter().rev().find(|s| !s.planned_gap) else {
+            return Default::default();
+        };
+        let measured = crate::power_viz::overview::observed_cadence(samples);
+        let age = (end - last.timestamp).max(0.0);
+        let ago = format!(", last reading {age:.0}s ago");
+        match health {
+            UiHealth::Paused => (format!("Last reading {}", clock(last.timestamp)), String::new()),
+            UiHealth::Stale => ("Delayed".into(), ago),
+            UiHealth::Live if age > measured.unwrap_or(last.acquired.poll_s) * 1.5 + 2.0 => ("Waiting".into(), ago),
+            UiHealth::Live => (
+                format!("Updated {age:.0}s ago"),
+                measured.map(|s| format!(" (every ~{s:.0}s)")).unwrap_or_default(),
+            ),
+            _ => Default::default(),
+        }
+    }
+
+    /// The line below the large reading: what is measured, then its values. `state` replaces both while there is no
+    /// current reading. `named` adds the port, for a surface whose title does not name it.
+    fn reading_note(
         health: UiHealth,
         port: Option<usize>,
         state: Option<String>,
         tiles: &[PortTileData],
         active: usize,
-    ) -> String {
-        let note = if let Some(state) = state {
-            state
+        named: bool,
+    ) -> (SharedString, SharedString) {
+        let (lead, note) = if let Some(state) = state {
+            (String::new(), state)
         } else if let Some(p) = port {
             let tile = &tiles[p.min(PORT_COUNT - 1)];
-            let va = tile.va_text.as_str();
-            if !tile.active {
-                format!("{} · Idle", tile.code)
-            } else if tile.proto.is_empty() || tile.proto == "None" {
-                format!("{} · {va}", tile.code)
-            } else {
-                format!("{} · {} · {va}", tile.code, tile.proto)
-            }
+            let code = if named { tile.code.as_str() } else { "" };
+            let proto = if tile.active { Self::protocol_of(tile) } else { "" };
+            (
+                match (code, proto) {
+                    ("", _) | (_, "") => format!("{code}{proto}"),
+                    _ => format!("{code} ({proto})"),
+                },
+                if tile.active { tile.va_text.to_string() } else { "Idle".into() },
+            )
         } else {
-            match active {
+            let ports = match active {
                 0 => "All ports idle".into(),
                 1 => "1 active port".into(),
                 n => format!("{n} active ports"),
-            }
+            };
+            (String::new(), ports)
         };
-        if health == UiHealth::Stale { format!("{note} · delayed") } else { note }
+        let note = if health == UiHealth::Stale { format!("{note} (delayed)") } else { note };
+        (lead.into(), note.into())
     }
 
-    /// The line below the large reading of the Overview, whose title already names the port.
-    fn overview_note(
-        health: UiHealth,
-        port: Option<usize>,
-        state: Option<String>,
-        tiles: &[PortTileData],
-        active: usize,
-    ) -> String {
-        let note = if let Some(state) = state {
-            state
-        } else if let Some(p) = port {
-            let tile = &tiles[p];
-            if !tile.active {
-                "Idle".to_owned()
-            } else if tile.proto.is_empty() || tile.proto == "None" {
-                tile.va_text.to_string()
-            } else {
-                format!("{} · {}", tile.proto, tile.va_text)
-            }
-        } else {
-            match active {
-                0 => "All ports idle".into(),
-                1 => "1 active port".into(),
-                n => format!("{n} active ports"),
-            }
-        };
-        if health == UiHealth::Stale { format!("{note} · delayed") } else { note }
+    fn protocol_of(tile: &PortTileData) -> &str {
+        if tile.proto == "None" { "" } else { tile.proto.as_str() }
     }
 
-    /// The line below the port tiles for a selected port.
-    fn port_summary(tile: &PortTileData, no_reading: bool) -> String {
-        if no_reading {
-            format!("{} · No current reading", tile.label)
+    /// The line below the port tiles for a selected port: its name, then what it does.
+    fn port_summary(tile: &PortTileData, no_reading: bool) -> (String, String) {
+        let values = if no_reading {
+            "No current reading".into()
         } else if !tile.active {
-            format!("{} · Idle", tile.label)
-        } else if tile.proto.is_empty() || tile.proto == "None" {
-            format!("{} · {} · {}", tile.label, tile.va_text, tile.watts_text)
+            "Idle".into()
         } else {
-            format!("{} · {} · {} · {}", tile.label, tile.va_text, tile.watts_text, tile.proto)
-        }
+            let proto = Self::protocol_of(tile);
+            format!("{} ({proto}{}{})", tile.watts_text, if proto.is_empty() { "" } else { ", " }, tile.va_text)
+        };
+        (tile.label.to_string(), values)
     }
 
     /// The running scenario, so that simulated readings are never taken for real ones.
@@ -4544,8 +4962,11 @@ impl AppController {
         win.set_build_version(format!("v{APP_VERSION}").into());
         win.set_viz_style(self.appearance.visualization.index());
         win.set_viz_name(self.appearance.visualization.name().into());
+        win.set_theme_id(self.appearance.theme.index());
         win.set_theme_name(self.appearance.theme.name().into());
         win.set_theme_swatch(render_theme_swatch(pal.stops, 64, 20));
+        let theme_opts = self.theme_options_data();
+        update_rows(win.get_theme_options(), theme_opts, |m| win.set_theme_options(m));
         let scale = Self::effective_window_scale(win.window().scale_factor());
         win.set_brand_icon(self.brand_icon_image(Surface::Flyout, scale));
         win.set_history_window(self.history_window);
@@ -4563,30 +4984,37 @@ impl AppController {
         win.set_metric1_val(m1v.into());
         win.set_metric2_label(m2l.into());
         win.set_metric2_val(m2v.into());
-        win.set_transport_pill_text(self.transport_pill_text(health).into());
+        let (name, state) = self.transport_pill(health);
+        win.set_transport_pill_text(name.into());
+        win.set_transport_pill_state(state.into());
 
-        win.set_reading_age(self.flyout_reading_age(health, &samples, w_end));
+        let (age, note) = self.reading_status(health, &samples, w_end);
+        win.set_reading_age(age.into());
+        win.set_reading_note(note.into());
         let no_live_numbers = matches!(
             health,
             UiHealth::Unavailable | UiHealth::Paused | UiHealth::Connecting | UiHealth::Disconnected
         );
-        win.set_hero_note(
-            Self::hero_note(health, self.inspected_port, no_live_numbers.then_some(cap), &all_ports, active_count).into(),
-        );
-        win.set_selected_summary_text(match self.inspected_port {
-            Some(p) => Self::port_summary(&all_ports[p.min(PORT_COUNT - 1)], no_live_numbers).into(),
-            None if health == UiHealth::Paused => self.monitoring.reason.clone().into(),
-            None => self.peak_and_session_text().into(),
-        });
+        let (lead, note) =
+            Self::reading_note(health, self.inspected_port, no_live_numbers.then_some(cap), &all_ports, active_count, true);
+        win.set_hero_lead(lead);
+        win.set_hero_note(note);
+        let (lead, text) = match self.inspected_port {
+            Some(p) => Self::port_summary(&all_ports[p.min(PORT_COUNT - 1)], no_live_numbers),
+            None if health == UiHealth::Paused => (String::new(), self.monitoring.reason.clone()),
+            None => self.peak_and_session(),
+        };
+        win.set_selected_summary_lead(lead.into());
+        win.set_selected_summary_text(text.into());
 
         win.set_display_summary_text(if !has_state {
             "Waiting for charger state".into()
         } else {
-            let night_lbl = self.night_display_name();
             format!(
-                "{}% · {} · {night_lbl}",
-                self.brightness_pct,
+                "{} at {}%, {}",
                 self.wallpaper_name(&self.active_wallpaper_id),
+                self.brightness_pct,
+                self.night_in_short()
             )
             .into()
         });
@@ -4595,8 +5023,17 @@ impl AppController {
         let (mode, name) = self.mode_question(Surface::Flyout);
         win.set_confirm_mode(mode);
         win.set_confirm_mode_name(name);
-        win.set_mode_status_text(self.mode_status_text.clone().into());
+        win.set_mode_status_text(self.displayed_mode_status(health).into());
         win.set_mode_busy(self.mode_busy);
+        let (text, tone) = self.mode_result().map_or((SharedString::new(), 0), |c| (c.text.as_str().into(), c.tone()));
+        win.set_mode_result_text(text);
+        win.set_mode_result_tone(tone);
+        self.sync_notice(|text, a, b, tone| {
+            win.set_notice_text(text);
+            win.set_notice_action(a);
+            win.set_notice_second(b);
+            win.set_notice_tone(tone);
+        });
         win.set_mode_write_allowed(self.mode_write_allowed());
         win.set_ports(ModelRc::new(VecModel::from(all_ports)));
 
@@ -4608,9 +5045,22 @@ impl AppController {
         win.set_viz_peak_text(Self::range_peak_text(&samples, out.peak_watts));
         win.set_viz_image(out.image);
         win.set_viz_y_max_text(out.y_max_label.into());
-        win.set_graph_message(Self::flyout_graph_message(
-            self.appearance.visualization, self.inspected_port, health, &samples,
-        ));
+        let before = self
+            .telemetry
+            .history
+            .before(w_start, self.inspected_port)
+            .map(|(ts, _, how)| (ts, how));
+        win.set_graph_message(if self.appearance.visualization.supports_history_scrub() {
+            crate::power_viz::overview::graph_empty_message(&window, self.inspected_port, before, health).into()
+        } else {
+            SharedString::new()
+        });
+        let (ble_vis, ble_tone, ble_txt) = self.ble_check_ui_state();
+        win.set_can_check_bluetooth(self.can_check_bluetooth());
+        win.set_ble_probe_busy(self.ble_probe_busy);
+        win.set_ble_check_visible(ble_vis);
+        win.set_ble_check_tone(ble_tone);
+        win.set_ble_check_text(ble_txt.into());
     }
 
     pub fn sync_dashboard(&mut self, win: &FullDashboardWindow) {
@@ -4641,7 +5091,7 @@ impl AppController {
         win.set_dev_badge(self.paths.instance_badge.clone().into());
         win.set_build_profile_text(
             format!(
-                "Build v{APP_VERSION} ({SOURCE_DIGEST}, {}) · Profile: {}",
+                "Build v{APP_VERSION} ({SOURCE_DIGEST}, {})\nProfile: {}",
                 self.paths.build_kind.as_str(),
                 self.paths.settings_dir.display()
             )
@@ -4675,8 +5125,8 @@ impl AppController {
         win.set_y_scale_mode(self.appearance.y_scale_mode.index());
         win.set_pixel_pitch(i32::from(self.appearance.pixel_pitch));
         win.set_reduced_motion(self.appearance.reduced_motion);
-        win.set_overview_transport(self.appearance.overview_transport);
-        win.set_flyout_transport(self.appearance.flyout_transport);
+        win.set_overview_history(self.appearance.overview_history.index());
+        win.set_flyout_history(self.appearance.flyout_history.index());
         win.set_icon_choice(self.appearance.icon_choice.index());
         let scale = Self::effective_window_scale(win.window().scale_factor());
         win.set_brand_icon_image(self.brand_icon_image(Surface::Dashboard, scale));
@@ -4719,9 +5169,10 @@ impl AppController {
             health,
             UiHealth::Unavailable | UiHealth::Paused | UiHealth::Connecting | UiHealth::Disconnected
         );
-        win.set_overview_sub(
-            Self::overview_note(health, self.inspected_port, no_live_numbers.then_some(cap), &all_ports, active_count).into(),
-        );
+        let (lead, note) =
+            Self::reading_note(health, self.inspected_port, no_live_numbers.then_some(cap), &all_ports, active_count, false);
+        win.set_overview_lead(lead);
+        win.set_overview_sub(note);
         win.set_load_ratio(if no_live_numbers {
             0.
         } else {
@@ -4734,6 +5185,8 @@ impl AppController {
         });
         win.set_free_text(if no_live_numbers {
             "—".into()
+        } else if health == UiHealth::Stale {
+            format!("{:.1} W free (delayed)", (300. - total).max(0.)).into()
         } else {
             format!("{:.1} W free", (300. - total).max(0.)).into()
         });
@@ -4749,9 +5202,11 @@ impl AppController {
         win.set_metric1_val(m1v.into());
         win.set_metric2_label(m2l.into());
         win.set_metric2_val(m2v.into());
-        let pill = self.transport_pill_text(health);
-        win.set_transport_pill_short(pill.replace("Bluetooth", "BLE").into());
-        win.set_transport_pill_text(pill.into());
+        let (name, state) = self.transport_pill(health);
+        win.set_transport_pill_short(name.replace("Bluetooth", "BLE").into());
+        win.set_transport_pill_text(name.into());
+        win.set_transport_pill_state(state.into());
+        win.set_last_change_text(self.last_change_text(false).unwrap_or_default().into());
 
         // Contextual outage/pause banner (never fires red during normal connecting or clean unconfigured state)
         let banner = if health == UiHealth::Paused {
@@ -4784,8 +5239,10 @@ impl AppController {
                 false,
             );
             let expl = connectivity::explain_outage(&ch, &inet, &ble);
+            // Worded in the core as in Python, where a dot separates its parts
+            let expl = expl.replace(" · ", ", ");
             if expl.is_empty() {
-                "Charger appears offline in UGREEN Cloud — check nearby Bluetooth or inspect Devices.".into()
+                "Charger appears offline in UGREEN Cloud. Check nearby Bluetooth or inspect Devices.".into()
             } else {
                 expl
             }
@@ -4804,8 +5261,17 @@ impl AppController {
         let (mode, name) = self.mode_question(Surface::Dashboard);
         win.set_confirm_mode(mode);
         win.set_confirm_mode_name(name);
-        win.set_mode_status_text(self.mode_status_text.clone().into());
+        win.set_mode_status_text(self.displayed_mode_status(health).into());
         win.set_mode_busy(self.mode_busy);
+        let (text, tone) = self.mode_result().map_or((SharedString::new(), 0), |c| (c.text.as_str().into(), c.tone()));
+        win.set_mode_result_text(text);
+        win.set_mode_result_tone(tone);
+        self.sync_notice(|text, a, b, tone| {
+            win.set_notice_text(text);
+            win.set_notice_action(a);
+            win.set_notice_second(b);
+            win.set_notice_tone(tone);
+        });
         win.set_mode_write_allowed(self.mode_write_allowed());
 
         // Charger display on the Overview. The Display & Night page is filled by `sync_display_night`
@@ -4824,7 +5290,7 @@ impl AppController {
         win.set_account_has_email_hint(!acc.email.is_empty());
         win.set_account_evicted(acc.ended == AccountEndedReason::EvictedByOtherSignIn);
         win.set_account_headline_text(acc.status_headline().into());
-        win.set_account_detail_text(acc.status_detail().into());
+        win.set_account_detail_text(self.unsaved_sign_in().map_or_else(|| acc.status_detail(), str::to_string).into());
         win.set_account_busy(self.account_busy);
 
         let cloud_health = self.cloud_health();
@@ -4840,14 +5306,14 @@ impl AppController {
 
         let mon_status = if self.is_cloud_mode() {
             match health {
-                UiHealth::Live => "Connected · Online in UGREEN Cloud".into(),
-                UiHealth::Paused => format!("Connected · {}", self.suspended_short_text()),
-                UiHealth::Stale => "Connected · Readings delayed".into(),
+                UiHealth::Live => "Connected, charger online in UGREEN Cloud".into(),
+                UiHealth::Paused => format!("Connected, {}", lower_first(&self.suspended_short_text())),
+                UiHealth::Stale => "Connected, readings delayed".into(),
                 UiHealth::Connecting => {
                     if self.telemetry.conn_state == ConnState::Connected {
-                        "Connected · Waiting for first reading".into()
+                        "Connected, waiting for the first reading".into()
                     } else {
-                        format!("UGREEN Cloud · {}", self.telemetry.conn_state.as_str())
+                        format!("{} (UGREEN Cloud)", self.telemetry.conn_state.as_str())
                     }
                 }
                 UiHealth::Disconnected => {
@@ -4869,7 +5335,7 @@ impl AppController {
                     } else if gw_needs_reconnect {
                         "Cloud Monitoring Link needs reconnection".into()
                     } else {
-                        format!("UGREEN Cloud · {}", self.telemetry.conn_state.as_str())
+                        format!("{} (UGREEN Cloud)", self.telemetry.conn_state.as_str())
                     }
                 }
             }
@@ -4880,9 +5346,9 @@ impl AppController {
                     None => "Connected via Bluetooth".into(),
                 },
                 UiHealth::Paused => {
-                    format!("Connected via Bluetooth · {}", self.suspended_short_text())
+                    format!("Connected via Bluetooth, {}", lower_first(&self.suspended_short_text()))
                 }
-                UiHealth::Stale => "Bluetooth · Reading delayed".into(),
+                UiHealth::Stale => "Connected via Bluetooth, readings delayed".into(),
                 UiHealth::Connecting => "Connecting over Bluetooth...".into(),
                 UiHealth::Disconnected => {
                     if self.settings.active().is_some() {
@@ -4892,7 +5358,7 @@ impl AppController {
                     }
                 }
                 UiHealth::Unavailable => {
-                    format!("Bluetooth · {}", self.telemetry.conn_state.as_str())
+                    format!("{} (Bluetooth)", self.telemetry.conn_state.as_str())
                 }
             }
         };
@@ -4912,17 +5378,17 @@ impl AppController {
                         )
                     } else {
                         format!(
-                            "Linked ({} · manual sign-in needed when expired)",
+                            "Linked ({}). Needs a manual sign-in when it expires.",
                             region_label(&s.region),
                         )
                     }
                 }
-                None => "Not linked yet — sign in once to establish Cloud link".into(),
+                None => "Not linked yet. Sign in once to establish Cloud link.".into(),
             }
         } else if !self.unreleased_ble_reason.is_empty() {
             self.unreleased_ble_reason.clone()
         } else {
-            "Direct Bluetooth (offline · no internet used)".into()
+            "Direct Bluetooth, no internet used".into()
         };
         win.set_gateway_status_text(gw_status_text.into());
 
@@ -4932,7 +5398,7 @@ impl AppController {
             let age = (self.now() - snap.timestamp).max(0.0).round() as u64;
             let night_lbl = self.night_display_name();
             format!(
-                "Updated {age} s ago · {:.1} W total · {night_lbl}",
+                "Updated {age} s ago, {:.1} W in total. {night_lbl}.",
                 snap.total_watts
             )
         } else if health == UiHealth::Connecting {
@@ -4993,7 +5459,7 @@ impl AppController {
                 win.set_configured_charger_name(p.name.clone().into());
                 win.set_configured_charger_meta(
                     format!(
-                        "UGREEN Nexode Pro 300W (X783) · {} · {}",
+                        "UGREEN Nexode Pro 300W (X783)\n{}, address {}",
                         if self.is_cloud_mode() {
                             "UGREEN Cloud"
                         } else {
@@ -5038,7 +5504,7 @@ impl AppController {
             }
         } else if self.inventory_from_cache && !self.account_devices.is_empty() {
             if !self.is_cloud_mode() {
-                "Cached · Bluetooth mode".into()
+                "Cached (Bluetooth mode)".into()
             } else {
                 "Cached".into()
             }
@@ -5097,12 +5563,12 @@ impl AppController {
             };
             let diag = if !self.wp_last_uploaded_id.is_empty() {
                 format!(
-                    "560 × 170 ({fit_lbl}) · {kb:.1} KB · JPEG Q{} · Diagnostics ID: {}",
+                    "560 × 170 ({fit_lbl}), JPEG quality {}, {kb:.1} KB. Diagnostics ID: {}",
                     prep.quality, self.wp_last_uploaded_id
                 )
             } else {
                 format!(
-                    "560 × 170 ({fit_lbl}) · {kb:.1} KB · JPEG Q{} · Ready to upload",
+                    "560 × 170 ({fit_lbl}), JPEG quality {}, {kb:.1} KB. Ready to upload.",
                     prep.quality
                 )
             };
@@ -5119,9 +5585,13 @@ impl AppController {
             );
         }
 
-        // System & Diagnostics
+        // System & Diagnostics + shared passive Bluetooth check feedback
+        let (ble_vis, ble_tone, ble_txt) = self.ble_check_ui_state();
         win.set_ble_probe_busy(self.ble_probe_busy);
         win.set_ble_probe_result(self.ble_probe_result.clone().into());
+        win.set_ble_check_visible(ble_vis);
+        win.set_ble_check_tone(ble_tone);
+        win.set_ble_check_text(ble_txt.into());
         win.set_mode_ble_allowed(self.settings.mode_control_enabled);
         win.set_mode_cloud_allowed(self.settings.cloud_mode_control_enabled);
         win.set_auto_connect(self.settings.auto_connect);
@@ -5133,9 +5603,10 @@ impl AppController {
         // Reads the registry
         if tab == 4 {
             let owner_txt = if !self.autostart_editable() {
-                "Test build — Windows startup entry preserved".to_string()
+                "Test build, Windows startup entry preserved".to_string()
             } else {
                 match inspect_owner() {
+                    _ if !self.autostart_note.is_empty() => self.autostart_note.clone(),
                     AutostartOwner::None => "Not configured in Windows Run".into(),
                     AutostartOwner::ThisCopy(_) => "Owned by this installed copy".into(),
                     AutostartOwner::OtherCopy { target_exists, .. } => {
@@ -5150,6 +5621,7 @@ impl AppController {
             win.set_autostart_owner_text(owner_txt.into());
         }
         win.set_csv_logging(self.settings.csv_enabled);
+        win.set_csv_note(self.csv_health.note.as_str().into());
         win.set_csv_dir_text(self.settings.csv_dir.clone().into());
         win.set_logs_dir_text(self.paths.log_dir().to_string_lossy().into_owned().into());
         let mcu = self
@@ -5206,18 +5678,17 @@ impl AppController {
             self.last_tray_icon_key = Some(key);
         }
         let status = match health {
-            UiHealth::Live => format!("UGREEN X783 v{APP_VERSION} · {total:.1} W · Live"),
-            UiHealth::Stale => format!("UGREEN X783 v{APP_VERSION} · {total:.1} W · Delayed"),
-            UiHealth::Paused => {
-                format!("UGREEN X783 v{APP_VERSION} · {}", self.suspended_short_text())
-            }
-            UiHealth::Unavailable => format!("UGREEN X783 v{APP_VERSION} · Offline"),
-            UiHealth::Connecting => format!("UGREEN X783 v{APP_VERSION} · Connecting..."),
-            UiHealth::Disconnected => format!("UGREEN X783 v{APP_VERSION} · Disconnected"),
+            UiHealth::Live => format!("{total:.1} W, live"),
+            UiHealth::Stale => format!("{total:.1} W, delayed"),
+            UiHealth::Paused => self.suspended_short_text(),
+            UiHealth::Unavailable => "Offline".into(),
+            UiHealth::Connecting => "Connecting...".into(),
+            UiHealth::Disconnected => "Disconnected".into(),
         };
-        let status = if self.simulated() { format!("SIMULATED · {status}") } else { status };
-        tray.set_status_line(status.clone().into());
-        tray.set_tray_tooltip(format!("{status}{}", self.paths.instance_badge).into());
+        let status = if self.simulated() { format!("{status} (simulated)") } else { status };
+        tray.set_status_line(format!("UGREEN X783: {status}").into());
+        // Windows shows both lines
+        tray.set_tray_tooltip(format!("UGREEN X783 v{APP_VERSION}{}\n{status}", self.paths.instance_badge).into());
         tray.set_flyout_open(self.flyout_open);
         tray.set_dashboard_open(self.dashboard_open);
         tray.set_connected(self.telemetry.conn_state == ConnState::Connected);
@@ -5236,27 +5707,25 @@ impl AppController {
             .as_ref()
             .map_or(0.0, |s| s.total_watts as f32);
         let title = match health {
-            UiHealth::Live => format!("Live · {total:.1} W"),
-            UiHealth::Stale => format!("Delayed · {total:.1} W"),
+            UiHealth::Live => format!("{total:.1} W, live"),
+            UiHealth::Stale => format!("{total:.1} W, delayed"),
             UiHealth::Paused => self.suspended_short_text(),
             UiHealth::Unavailable => "Charger Offline".into(),
             UiHealth::Connecting => "Connecting...".into(),
             UiHealth::Disconnected => "Disconnected".into(),
         };
-        let subtitle = format!(
-            "{}Nexode Pro 300W · {}{}",
-            if self.simulated() { "SIMULATED · " } else { "" },
-            if self.is_cloud_mode() {
-                "Cloud"
-            } else {
-                "Bluetooth"
-            },
-            if self.paths.instance_badge.is_empty() {
-                ""
-            } else {
-                " · DEV"
-            }
-        );
+        let mut marks = Vec::new();
+        if self.simulated() {
+            marks.push("simulated");
+        }
+        if !self.paths.instance_badge.is_empty() {
+            marks.push("DEV");
+        }
+        let marks = if marks.is_empty() { String::new() } else { format!(" ({})", marks.join(", ")) };
+        let subtitle = match self.failure_in_short() {
+            Some(failure) if !self.flyout_open && !self.dashboard_open => failure.to_string(),
+            _ => format!("Nexode Pro 300W via {}{marks}", transport::name(self.transport.kind())),
+        };
         menu.set_dark(self.dark);
         menu.set_pal(pal_data);
         menu.set_health(health as i32);
@@ -5342,11 +5811,11 @@ mod overview_text_tests {
         let mut ctrl = simulated(&tmp, Scenario::Overnight);
         let t0 = ctrl.now(); // 22:25
         let (_, next, note) = ctrl.display_schedule_texts();
-        assert_eq!((next.as_str(), note.as_str()), ("Screen off · 22:30", ""));
+        assert_eq!((next.as_str(), note.as_str()), ("Screen off at 22:30", ""));
         ctrl.advance_simulation_to(t0 + 8.0 * 60.0);
         let (summary, next, note) = ctrl.display_schedule_texts();
-        assert_eq!(summary, "Screen off · readings pause");
-        assert_eq!(next, "Day display · 06:30");
+        assert_eq!(summary, "Screen off, readings pause");
+        assert_eq!(next, "Day display at 06:30");
         assert_eq!(note, ctrl.monitoring.reason);
     }
 
@@ -5359,7 +5828,7 @@ mod overview_text_tests {
         let t0 = ctrl.now();
         ctrl.advance_simulation_to(t0 + 60.0 * 60.0);
         let (label, value) = ctrl.open_sessions_text();
-        assert!(label.starts_with("Open sessions · "), "{label}");
+        assert!(label.starts_with("Open sessions ("), "{label}");
         assert!(value.starts_with("≥ "), "{value}");
     }
 }

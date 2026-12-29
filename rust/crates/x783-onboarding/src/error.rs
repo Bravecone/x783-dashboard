@@ -185,7 +185,7 @@ pub fn friendly(code: &str, server_code: Option<i64>, detail: &str) -> String {
         }
         "connected_target_mismatch" => "A different device answered. Search again.",
         "charger_still_in_account_remove_it_first" => {
-            "The charger is still listed in your UGREEN account. Remove it in the UGREEN app, then check again."
+            "The charger is still listed in your UGREEN account. Remove it in the Dashboard under Devices, then check again."
         }
         "package_unreadable" | "factor_artifact_unavailable" => {
             "This file is not an Android app package the Dashboard can read."
@@ -262,7 +262,7 @@ pub fn friendly(code: &str, server_code: Option<i64>, detail: &str) -> String {
         "unsolicited_response" | "unexpected_command_response" => {
             "The charger sent an unexpected answer, so setup stopped."
         }
-        "device_command_rejected" => "The charger refused a setup step.",
+        "device_command_rejected" => "The charger answered a setup step with an error{detail}.",
         "wifi_configuration_rejected" => "The charger refused the Wi-Fi settings.",
         "operation_failed" => "A setup step failed.",
         "live_disconnect_unconfirmed" => {
@@ -283,7 +283,7 @@ pub fn friendly(code: &str, server_code: Option<i64>, detail: &str) -> String {
             "The charger is registered, but it is not answering through UGREEN yet."
         }
         "cloud_device_not_online" => {
-            "The charger is registered, but UGREEN does not report it online yet."
+            "The charger is registered, but UGREEN does not report it online yet. Check that its Wi-Fi network has internet."
         }
         "gateway_session_or_request_rejected_no_refresh"
         | "gateway_session_unavailable_no_refresh" => {
@@ -293,7 +293,17 @@ pub fn friendly(code: &str, server_code: Option<i64>, detail: &str) -> String {
             "Setup finished, but closing the Bluetooth connection reported a problem."
         }
         "setup_not_fully_written" => "There is no finished setup waiting to be confirmed.",
-        _ => "Setup stopped unexpectedly.",
+        "gateway_snapshot_unavailable" => {
+            "The Cloud session that checks the registration afterwards could not be prepared."
+        }
+        "target_identity_listed_under_other_product" => {
+            "Your UGREEN account lists this charger as a different product, so it was not registered."
+        }
+        "account_transport_failed" => {
+            "UGREEN's servers did not answer. Check the internet connection."
+        }
+        // Never a sentence without a trace: the code says where it stopped, and none of them holds private data
+        other => return with_server_code(format!("Setup stopped at a safety check ({other}). Nothing further was sent."), server_code),
     };
     let clean_detail = sanitize_detail(detail);
     let replacement = if clean_detail.is_empty() {
@@ -301,7 +311,10 @@ pub fn friendly(code: &str, server_code: Option<i64>, detail: &str) -> String {
     } else {
         format!(" ({clean_detail})")
     };
-    let text = template.replace("{detail}", &replacement);
+    with_server_code(template.replace("{detail}", &replacement), server_code)
+}
+
+fn with_server_code(text: String, server_code: Option<i64>) -> String {
     match server_code {
         Some(sc) => format!("{text} (UGREEN code {sc})"),
         None => text,

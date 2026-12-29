@@ -5,9 +5,10 @@ No dates are promised.
 | | State |
 |---|---|
 | Monitoring, Flyout, tray, setup | Done |
-| Appearance Studio, Display & Night Studio | Done, [hardware checks](HARDWARE_STATUS.md) open |
-| Licence, hardware checks, signed builds and an installer | Before a first release |
-| Devices, System, Diagnostics and Setup: review of the pages | Planned |
+| Appearance Studio, Display & Night Studio | Done |
+| Clear messages for every failure: what happened, why if it is known, and what to do | Done |
+| [Tests on the real charger](HARDWARE_STATUS.md) | Done, with a few cases left |
+| Licence, and a portable ZIP with all licence texts | Before a first release |
 
 Ideas, not decided: a summary of past nights that survives a restart, a richer export of recordings, other languages.
 

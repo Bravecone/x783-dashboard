@@ -6449,6 +6449,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
+]
+
+[[package]]
 name = "write-fonts"
 version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6503,6 +6512,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 name = "x783-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "hex",
  "image",
  "jiff",
@@ -6516,6 +6526,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "windows-sys 0.59.0",
+ "winresource",
  "x783-ble",
  "x783-cloud",
  "x783-core",

@@ -549,3 +549,40 @@ mod tests {
         assert_eq!(a.data(), b.data());
     }
 }
+
+#[cfg(test)]
+mod program_icon {
+    use super::*;
+
+    const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/x783.ico");
+
+    /// The default icon of the app in all sizes Windows asks for, each as a PNG.
+    fn icon_file() -> Vec<u8> {
+        let sizes = [16u32, 20, 24, 32, 40, 48, 64, 256];
+        let mut head = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+        let mut body: Vec<u8> = Vec::new();
+        for size in sizes {
+            let mut png = std::io::Cursor::new(Vec::new());
+            pixmap_to_straight_rgba(&render_icon_pixmap(AppIconChoice::MatrixCore, size)).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let png = png.into_inner();
+            let at = 6 + 16 * sizes.len() + body.len();
+            head.extend([size as u8, size as u8, 0, 0, 1, 0, 32, 0]);
+            head.extend((png.len() as u32).to_le_bytes());
+            head.extend((at as u32).to_le_bytes());
+            body.extend(png);
+        }
+        [head, body].concat()
+    }
+
+    #[test]
+    #[ignore = "writes assets/x783.ico after a change of the icon"]
+    fn write_program_icon() {
+        std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")).unwrap();
+        std::fs::write(FILE, icon_file()).unwrap();
+    }
+
+    #[test]
+    fn the_program_icon_is_the_default_icon_of_the_app() {
+        assert!(std::fs::read(FILE).unwrap() == icon_file(), "run write_program_icon");
+    }
+}

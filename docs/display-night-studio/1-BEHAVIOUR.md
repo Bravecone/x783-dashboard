@@ -1,6 +1,6 @@
-# Schedule and night: how r5.5.0 behaves
+# Schedule and night
 
-Implemented in `x783-core` (`brightness.rs`, `night.rs`, `app_core/display.rs`), defined by `rust/crates/x783-core/tests/display_night.rs`. The page only shows it.
+Applies to `2.0.0-r5.5.0` up to `r5.6.9`. Implemented in `x783-core` (`brightness.rs`, `night.rs`, `app_core/display.rs`), defined by `rust/crates/x783-core/tests/display_night.rs`. The page only shows it.
 **The app does the work.** The charger stores neither schedule nor night. The app has to be running (the tray is enough) and connected.
 
 ## Which brightness applies

@@ -21,6 +21,7 @@ pub mod logsafe;
 pub mod netpolicy;
 pub mod night;
 pub mod night_summary;
+pub mod plain;
 pub mod port_state;
 pub mod schedule_edit;
 pub mod setting_ops;

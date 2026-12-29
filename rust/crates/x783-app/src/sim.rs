@@ -308,6 +308,10 @@ pub struct SimEngine {
     pending: Option<(f64, Write)>,
     /// What happens to every write until it is set to `None` again.
     pub fault: Option<WriteFault>,
+    /// Pictures uploaded to the simulated charger. Deleted with it, never among the real ones.
+    pub pictures: Option<tempfile::TempDir>,
+    /// Simulated Cloud offline (status=3) timestamp, when set by test or UI review fixtures.
+    pub cloud_offline_since: Option<f64>,
     down_until: f64,
     quiet: Option<QuietMode>,
     quiet_interval: f64,
@@ -363,6 +367,8 @@ impl SimEngine {
                 next_state: begin,
                 pending: None,
                 fault: None,
+                pictures: None,
+                cloud_offline_since: None,
                 down_until: 0.0,
                 quiet: None,
                 quiet_interval: 600.0,
@@ -920,5 +926,20 @@ impl TransportBackend for SimEngine {
     }
     fn has_session(&self) -> bool {
         true
+    }
+    fn health(&self) -> Option<x783_core::connectivity::CloudHealth> {
+        if self.kind != TransportKind::Cloud {
+            return None;
+        }
+        let problem = self.cloud_offline_since.map(|since| x783_core::connectivity::CloudProblem {
+            kind: x783_core::connectivity::P_OFFLINE.into(),
+            since: Some(since),
+        });
+        Some(x783_core::connectivity::CloudHealth {
+            last_reply: Some(self.now),
+            last_answer: Some(self.now),
+            problem,
+            ..Default::default()
+        })
     }
 }

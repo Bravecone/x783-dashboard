@@ -36,4 +36,5 @@ The encrypted files can only be read by the same Windows user on the same PC. Af
 | `--no-autoconnect`, `--minimized` | |
 | `--self-test <folder>` | Checks the program without a window or connection, and writes a report |
 | `--demo <scenario>`, `--sim-speed 1..240` | Simulator, only in builds that contain it: `idle`, `single`, `multi`, `near-capacity`, `dynamic`, `trickle`, `plug-unplug`, `irregular`, `connection-loss`, `overnight` and others |
+| `--bench-live`, `--production-settings`, `--quit-after` | For development, only in builds with the simulator. Other builds refuse them |
 | `--version` | |

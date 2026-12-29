@@ -303,7 +303,7 @@ pub fn describe(rec: &NightRecorder, now: f64, zone: &AppZone, night_is_set: boo
     let title = if long_ago { "Last recorded night" } else { "Last night" };
 
     // One or two short sentences: the plan, what came in between, the own settings
-    let mut text = format!("{} – {} · ", clock(n.start), clock(n.end));
+    let mut text = format!("{} – {}. ", clock(n.start), clock(n.end));
     let paused = total(&n.paused);
     let (lost, unknown) = (total(&n.lost), n.unknown_s());
     text += &if paused > 0.0 && n.plan.policy == night::BLE_STAY_DARK {
@@ -464,7 +464,7 @@ mod tests {
         let t = r.text();
         assert_eq!(
             t.text,
-            "22:30 – 06:30 · Power measured for 100% of the night. Your own settings were back at 06:31. Energy 480.0 Wh."
+            "22:30 – 06:30. Power measured for 100% of the night. Your own settings were back at 06:31. Energy 480.0 Wh."
         );
         assert_eq!(r.fact("Connection"), "no loss seen");
         assert!(r.fact("Screen").starts_with("not known"));
@@ -484,7 +484,7 @@ mod tests {
         let t = r.text();
         assert_eq!(
             t.text,
-            "22:30 – 06:30 · Readings paused as planned for 8 h. Your own settings were back at 06:31. No overnight energy data."
+            "22:30 – 06:30. Readings paused as planned for 8 h. Your own settings were back at 06:31. No overnight energy data."
         );
         assert_eq!(r.fact("Energy"), "not measured");
         assert_eq!(r.fact("Planned pauses"), "8 h");

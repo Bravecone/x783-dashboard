@@ -10,9 +10,9 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{self, Key, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedString};
 use tempfile::TempDir;
-use x783_app::appearance::{self, AppearanceSettings, ColourMapping, ColourTheme, DEFAULT_PORT_HEX, PORT_COUNT, VizStyle};
+use x783_app::appearance::{self, AppearanceSettings, TransportDisplay, ColourMapping, ColourTheme, DEFAULT_PORT_HEX, PORT_COUNT, VizStyle};
 use x783_app::buildinfo::{BuildKind, RuntimePaths};
-use x783_app::state::{AppController, Surface};
+use x783_app::state::AppController;
 use x783_app::brand_icons::render_brand_icon_image;
 use x783_app::{FullDashboardWindow, QuickFlyoutWindow, Studio};
 
@@ -95,8 +95,8 @@ impl Bench {
             on_apply_colour_hex(i, hex) => |c: &mut AppController| c.apply_colour_hex(i, hex.as_str());
             on_toggle_reduced_motion() => |c: &mut AppController| c.toggle_reduced_motion();
             on_reset_appearance(i) => |c: &mut AppController| { c.reset_appearance(i); };
-            on_toggle_overview_transport() => |c: &mut AppController| c.toggle_transport_history(Surface::Dashboard);
-            on_toggle_flyout_transport() => |c: &mut AppController| c.toggle_transport_history(Surface::Flyout);
+            on_set_overview_history(i) => |c: &mut AppController| c.set_overview_history(TransportDisplay::from_index(i));
+            on_set_flyout_history(i) => |c: &mut AppController| c.set_flyout_history(TransportDisplay::from_index(i));
         }
         {
             let (c, w) = (ctrl.clone(), win.as_weak());
@@ -161,6 +161,15 @@ impl Bench {
         self.sw.dispatch_event(WindowEvent::PointerPressed { position, button });
         self.sw.dispatch_event(WindowEvent::PointerReleased { position, button });
         self.settle();
+    }
+
+    /// Turns the wheel over a list until it stands at its end.
+    fn scroll_to_end(&mut self, x: f32, y: f32) {
+        for _ in 0..10 {
+            let position = LogicalPosition::new(x, y + NOTICE);
+            self.sw.dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 });
+            self.settle();
+        }
     }
 
     fn key(&mut self, key: Key) {
@@ -310,17 +319,29 @@ fn choices_act_at_once_are_saved_and_answer_the_keyboard() {
     assert!(trace(&b) != line, "the preview shows the new style");
     b.click(963.0, 401.0);
     assert_eq!(b.saved().y_scale_mode, appearance::YAxisScaleMode::Fixed300W);
-    b.click(1010.0, 475.0);
+    b.click(840.0, 547.0);
+    assert_eq!(b.saved().overview_history, appearance::TransportDisplay::Always);
+    b.click(963.0, 547.0);
+    assert_eq!(b.saved().overview_history, appearance::TransportDisplay::Never);
     assert!(!b.saved().overview_transport && b.saved().flyout_transport);
-    b.click(990.0, 536.0);
+    b.click(990.0, 599.0);
     assert_eq!(b.saved(), AppearanceSettings::default(), "Reset Overview");
 
     // The sections: a click, then the arrow keys once the list has the focus
     b.click(110.0, 154.0);
     assert_eq!(b.studio().get_section(), 1);
-    b.click(944.0, 329.0);
+    // Factory default is Minimal (no Pixel pitch row), so the cards below sit 33 px higher.
+    b.click(944.0, 255.0);
     assert_eq!(b.saved().theme, ColourTheme::Graphite);
     assert_eq!(b.saved().mapping, ColourMapping::ByPort);
+    // The same three choices for the history of the Flyout; the Overview keeps its own
+    for (x, y, choice) in [
+        (768.0, 587.0, TransportDisplay::Always), (943.0, 587.0, TransportDisplay::Never), (855.0, 551.0, TransportDisplay::OnChange),
+    ] {
+        b.click(x, y);
+        assert_eq!(b.saved().flyout_history, choice);
+        assert_eq!(b.saved().overview_history, TransportDisplay::OnChange);
+    }
     for _ in 0..40 {
         b.key(Key::Tab);
         let before = b.studio().get_section();
@@ -452,7 +473,8 @@ fn each_reset_does_what_its_note_says() {
         c.save_appearance();
     }
     b.open(1);
-    b.click(997.0, 636.0);
+    b.scroll_to_end(900.0, 500.0);
+    b.click(997.0, 668.0);
     let mut expected = AppearanceSettings {
         y_scale_mode: appearance::YAxisScaleMode::Fixed300W,
         overview_style: appearance::OverviewStyle::Bars,
@@ -461,9 +483,9 @@ fn each_reset_does_what_its_note_says() {
     expected.port_colours[3] = "#123456".into();
     assert_eq!(b.saved(), expected, "Reset Flyout");
     // From the Flyout to the place where the scale is set
-    b.click(965.0, 583.0);
+    b.click(965.0, 615.0);
     assert_eq!(b.studio().get_section(), 0);
-    b.click(990.0, 536.0);
+    b.click(990.0, 599.0);
     expected.y_scale_mode = appearance::YAxisScaleMode::Auto;
     expected.overview_style = appearance::OverviewStyle::Line;
     assert_eq!(b.saved(), expected, "Reset Overview");
@@ -516,23 +538,76 @@ fn settings_of_earlier_versions_keep_their_meaning() {
     let written = serde_json::to_value(&written).unwrap();
     assert_eq!(written["y_scale_mode"], r539["y_scale_mode"]);
     let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys(&written), keys(&r539), "no new fields, so r5.3.9 reads files of this version as they are");
+    let added: Vec<_> = keys(&written).difference(&keys(&r539)).cloned().collect();
+    assert_eq!(added, ["accent_theme", "flyout_history", "overview_history"], "new fields, which earlier versions skip; they lose none of theirs");
+    assert!(keys(&r539).is_subset(&keys(&written)));
 
     std::fs::write(&file, r539.to_string()).unwrap();
     let loaded = appearance::load(&dir);
-    assert_eq!(serde_json::to_value(&loaded).unwrap(), r539, "nothing is changed by loading");
+    let mut now = r539.clone();
+    now["version"] = 4.into();
+    now["accent_theme"] = "default_green".into();
+    now["overview_history"] = "never".into();
+    now["flyout_history"] = "on_change".into();
+    assert_eq!(serde_json::to_value(&loaded).unwrap(), now, "only the switches and legacy accent were translated by loading");
     appearance::save(&loaded, &dir).unwrap();
     let again: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(again, r539, "nor by saving");
+    assert_eq!(again, now, "and nothing by saving");
 
-    // Before the transport history, and version 1, whose multi-hue themes had no mapping of their own
+    // Before the transport history, and version 1, whose multi-hue themes had no mapping of their own.
+    // Existing partial v2 files retain legacy pre-r5.6.9 defaults (DefaultGreen / Aurora) instead of being overwritten!
     std::fs::write(&file, r#"{"version":2,"dark":true,"visualization":"minimal","mapping":"gradient"}"#).unwrap();
     let old = appearance::load(&dir);
-    assert_eq!((old.visualization, old.mapping), (VizStyle::Minimal, ColourMapping::Gradient));
+    assert_eq!((old.visualization, old.mapping, old.theme, old.graph_palette, old.accent_theme), (VizStyle::Minimal, ColourMapping::Gradient, ColourTheme::DefaultGreen, appearance::GraphPalette::Aurora, ColourTheme::DefaultGreen));
     assert!(old.overview_transport && old.flyout_transport);
+    assert_eq!((old.overview_history, old.flyout_history), (TransportDisplay::OnChange, TransportDisplay::OnChange));
     assert_eq!(old.port_colours, DEFAULT_PORT_HEX.map(String::from));
     std::fs::write(&file, r#"{"version":1,"theme":"rainbow","mapping":"single_colour"}"#).unwrap();
     assert_eq!(appearance::load(&dir).mapping, ColourMapping::Gradient);
+}
+
+/// What an earlier version knows of the setting, and what it leaves behind when it saves the file.
+#[test]
+fn the_transport_choice_survives_the_way_back_to_an_earlier_version() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("appearance.json");
+    let read = || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+    let switched = |shown: bool| if shown { TransportDisplay::OnChange } else { TransportDisplay::Never };
+    for overview in TransportDisplay::ALL {
+        for flyout in TransportDisplay::ALL {
+            let mut chosen = AppearanceSettings::default();
+            chosen.set_overview_history(overview);
+            chosen.set_flyout_history(flyout);
+            appearance::save(&chosen, &dir).unwrap();
+            assert_eq!(appearance::load(&dir), chosen, "each keeps its own choice after a restart");
+            let ours = read();
+            assert_eq!(ours["overview_transport"], overview != TransportDisplay::Never, "the switch of old shows the same");
+            assert_eq!(ours["flyout_transport"], flyout != TransportDisplay::Never);
+
+            for shown in [true, false] {
+                // r5.6.3 knows the choice of the Overview and the switch of the Flyout
+                let mut r563 = ours.clone();
+                let map = r563.as_object_mut().unwrap();
+                map.remove("flyout_history");
+                map.insert("version".into(), 3.into());
+                map.insert("flyout_transport".into(), shown.into());
+                std::fs::write(&file, r563.to_string()).unwrap();
+                let back = appearance::load(&dir);
+                assert_eq!((back.overview_history, back.flyout_history, back.version), (overview, switched(shown), 4));
+
+                // r5.6.2 and earlier versions know two switches
+                let map = r563.as_object_mut().unwrap();
+                map.remove("overview_history");
+                map.insert("version".into(), 2.into());
+                map.insert("overview_transport".into(), (!shown).into());
+                std::fs::write(&file, r563.to_string()).unwrap();
+                let back = appearance::load(&dir);
+                assert_eq!((back.overview_history, back.flyout_history, back.version), (switched(!shown), switched(shown), 4));
+            }
+        }
+    }
 }
 
 #[test]

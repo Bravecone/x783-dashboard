@@ -5,12 +5,12 @@
 //   3. FullDashboardWindow — 960x648 on-demand 4-tab bench instrument (lazy + drop-on-close)
 
 import { ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
-import { Notice, SheetButton,
+import { Notice, ReadingAge, SheetButton,
     AccountDeviceData,
     ChargerDisplayData,
     ChargerDisplayPreview,
     CardTitle,
-    ChargingModeCard,
+    ChargingModeCard, NoticeBar,
     ChoiceChip,
     ColourSlotData,
     FieldLabel,
@@ -21,8 +21,6 @@ import { Notice, SheetButton,
     KeyTarget,
     NexodePortTile,
     PortTileData,
-    SetupBleDeviceData,
-    SetupWifiNetworkData,
     SimulatedBadge,
     SwitchRow,
     TelemetryPill,
@@ -38,7 +36,7 @@ import {
     DisplayNight, DisplayNightStudio, EntryData, NamedData, OutcomeData, PlannedData, SpanData, StepData, WallpaperData,
 } from "display_night.slint";
 import { Choices, Glyph, PushButton, SettingSwitch } from "studio_parts.slint";
-import { SetupWizardWindow } from "setup.slint";
+import { SetupCompareData, SetupRowData, SetupWizardWindow } from "setup.slint";
 
 export {
     PortTileData,
@@ -47,8 +45,8 @@ export {
     ColourSlotData,
     IconOptionData,
     AccountDeviceData,
-    SetupBleDeviceData,
-    SetupWifiNetworkData,
+    SetupCompareData,
+    SetupRowData,
     SetupWizardWindow,
     TransportLabelData,
     TransportMarkData,
@@ -72,7 +70,7 @@ export component AppTrayIcon inherits SystemTrayIcon {
     in property <image> tray-icon;
     in property <string> tray-tooltip: "UGREEN X783 Dashboard";
     in property <bool> tray-visible: false;
-    in property <string> status-line: "UGREEN X783 · Disconnected";
+    in property <string> status-line: "UGREEN X783: Disconnected";
     in property <bool> flyout-open: false;
     in property <bool> dashboard-open: false;
     in property <bool> connected: false;
@@ -197,10 +195,13 @@ export component QuickFlyoutWindow inherits Window {
 
     // Independent Flyout visualisation controls (Precision / Pixel Current / Oscilloscope / Radial / Minimal)
     // and Nexode Colour Studio theme (saved independently of Overview's Line / Pixel / Bars graph).
-    in property <int> viz-style: 1; // 0=Precision, 1=PixelCurrent, 2=Oscilloscope, 3=Radial, 4=Minimal
-    in property <string> viz-name: "Pixel Current";
-    in property <string> theme-name: "Default Green";
+    in property <int> viz-style: 4; // 0=Precision, 1=PixelCurrent, 2=Oscilloscope, 3=Radial, 4=Minimal
+    in property <string> viz-name: "Minimal";
+    in property <int> theme-id: 3;
+    in property <string> theme-name: "Rainbow";
     in property <image> theme-swatch;
+    in property <[ThemeOptionData]> theme-options;
+    in-out property <bool> appearance-open: false;
     in property <int> history-window: 1; // 0=1m, 1=5m, 2=15m, 3=1h
     in property <int> y-scale-mode: 0; // 0=Auto, 1=Fixed 300 W
     in property <string> viz-y-max-text: "300 W";
@@ -208,6 +209,9 @@ export component QuickFlyoutWindow inherits Window {
 
     out property <length> plot-w: body.plot-w;
     out property <length> plot-h: body.plot-h;
+    out property <length> appearance-pop-x: clamp(body.appearance-at.x - fs.absolute-position.x + 24px - min(264px, root.width - 20px), 10px, max(10px, root.width - min(264px, root.width - 20px) - 10px));
+    out property <length> appearance-pop-y: clamp(body.appearance-at.y - fs.absolute-position.y + 24px, 8px, max(8px, root.height - 294px - 8px));
+    out property <length> appearance-pop-h: 294px;
 
     in property <string> hero-caption: "Total output";
     in property <string> hero-watts-num: "—";
@@ -217,11 +221,21 @@ export component QuickFlyoutWindow inherits Window {
     in property <string> metric1-val: "—";
     in property <string> metric2-label: "Headroom";
     in property <string> metric2-val: "—";
+    in property <string> hero-lead;
     in property <string> hero-note: "All ports idle";
     in property <string> transport-pill-text: "UGREEN Cloud";
+    in property <string> transport-pill-state;
     in property <string> reading-age: "";
+    in property <string> reading-note;
     in property <string> graph-message: "";
 
+    in property <bool> can-check-bluetooth: false;
+    in property <bool> ble-probe-busy: false;
+    in property <bool> ble-check-visible: false;
+    in property <int> ble-check-tone: 0;
+    in property <string> ble-check-text: "";
+
+    in property <string> selected-summary-lead;
     in property <string> selected-summary-text: "Click any port to isolate & inspect";
     in property <string> display-summary-text: "Display settings available in Dashboard";
 
@@ -230,6 +244,12 @@ export component QuickFlyoutWindow inherits Window {
     in property <string> confirm-mode-name: "";
     in property <string> mode-status-text: "Read-only";
     in property <bool> mode-busy: false;
+    in property <string> mode-result-text;
+    in property <int> mode-result-tone: 0;
+    in property <string> notice-text;
+    in property <string> notice-action;
+    in property <string> notice-second;
+    in property <int> notice-tone: 1;
     in property <bool> mode-write-allowed: false;
 
     in property <[PortTileData]> ports;
@@ -252,7 +272,7 @@ export component QuickFlyoutWindow inherits Window {
     callback toggle-pin();
     callback select-port(int);
     callback set-viz-style(int);
-    callback cycle-theme();
+    callback set-colour-theme(int);
     callback set-history-window(int);
     callback set-y-scale-mode(int);
     callback viz-viewport-changed();
@@ -261,11 +281,17 @@ export component QuickFlyoutWindow inherits Window {
     callback cancel-mode-apply();
     callback toggle-connect();
     callback toggle-theme();
+    callback run-ble-probe();
+    callback dismiss-ble-check();
+    callback dismiss-mode-result();
+    callback dismiss-notice();
+    callback act-on-notice(int);
 
     private property <bool> tip-muted: false;
 
-    // A question that appears or goes away takes its buttons with it, so the keyboard needs a new place.
+    // A question or popover that closes returns keyboard focus to the flyout.
     changed confirm-mode => { if (self.confirm-mode < 0) { fs.focus(); } }
+    changed appearance-open => { if (!self.appearance-open) { fs.focus(); } }
     property <bool> offline: health == 5;
     changed offline => { fs.focus(); }
 
@@ -277,7 +303,7 @@ export component QuickFlyoutWindow inherits Window {
     }
 
     // Tooltip of the hovered control. The Dashboard button shows its own label when there is room.
-    private property <string> hovered-tip: root.tip-muted
+    private property <string> hovered-tip: root.tip-muted || root.appearance-open
         ? ""
         : body.pin-hovered
         ? (root.pinned ? "Unpin" : "Pin open")
@@ -285,8 +311,8 @@ export component QuickFlyoutWindow inherits Window {
         ? "Open Dashboard"
         : body.close-hovered
         ? "Close (Esc)"
-        : body.theme-hovered
-        ? ("Theme: " + root.theme-name)
+        : body.appearance-hovered
+        ? "Graph appearance"
         : body.scale-hovered
         ? (root.y-scale-mode == 0 ? "Switch to fixed 300 W scale" : "Switch to auto scale")
         : "";
@@ -303,9 +329,9 @@ export component QuickFlyoutWindow inherits Window {
             if (root.tip-beside) {
                 root.tip-x = body.pin-at.x - fs.absolute-position.x - 6px;
                 root.tip-y = body.pin-at.y - fs.absolute-position.y + 2px;
-            } else if (body.theme-hovered) {
-                root.tip-x = body.theme-tip.x - fs.absolute-position.x;
-                root.tip-y = body.theme-tip.y - fs.absolute-position.y + 4px;
+            } else if (body.appearance-hovered) {
+                root.tip-x = body.appearance-tip.x - fs.absolute-position.x;
+                root.tip-y = body.appearance-tip.y - fs.absolute-position.y + 4px;
             } else {
                 root.tip-x = body.scale-tip.x - fs.absolute-position.x;
                 root.tip-y = body.scale-tip.y - fs.absolute-position.y + 4px;
@@ -340,7 +366,13 @@ export component QuickFlyoutWindow inherits Window {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Escape {
-                if (root.confirm-mode >= 0) { root.cancel-mode-apply(); } else { root.hide-flyout(); }
+                if (root.appearance-open) {
+                    root.appearance-open = false;
+                } else if (root.confirm-mode >= 0) {
+                    root.cancel-mode-apply();
+                } else {
+                    root.hide-flyout();
+                }
                 return accept;
             }
             reject
@@ -369,25 +401,30 @@ export component QuickFlyoutWindow inherits Window {
                     dark: root.dark; pal: root.pal; pinned: root.pinned; selected-port: root.selected-port;
                     health: root.health; has-device-state: root.has-device-state; dev-badge: root.dev-badge;
                     simulated: root.simulated; simulation-name: root.simulation-name; viz-style: root.viz-style;
-                    theme-swatch: root.theme-swatch; history-window: root.history-window;
+                    appearance-open: root.appearance-open; history-window: root.history-window;
                     y-scale-mode: root.y-scale-mode; viz-y-max-text: root.viz-y-max-text;
                     viz-peak-text: root.viz-peak-text; hero-watts-num: root.hero-watts-num;
                     hero-has-unit: root.hero-has-unit; hero-unit-accent: root.hero-unit-accent;
-                    metric1-val: root.metric1-val; metric2-val: root.metric2-val; hero-note: root.hero-note;
-                    transport-pill-text: root.transport-pill-text; reading-age: root.reading-age;
-                    graph-message: root.graph-message; selected-summary-text: root.selected-summary-text;
+                    metric1-val: root.metric1-val; metric2-val: root.metric2-val; hero-lead: root.hero-lead; hero-note: root.hero-note;
+                    transport-pill-text: root.transport-pill-text; transport-pill-state: root.transport-pill-state;
+                    reading-age: root.reading-age; reading-note: root.reading-note;
+                    graph-message: root.graph-message; selected-summary-lead: root.selected-summary-lead; selected-summary-text: root.selected-summary-text;
                     display-summary-text: root.display-summary-text; active-mode: root.active-mode;
                     confirm-mode: root.confirm-mode; confirm-mode-name: root.confirm-mode-name;
                     mode-status-text: root.mode-status-text; mode-busy: root.mode-busy;
+                    mode-result-text: root.mode-result-text; mode-result-tone: root.mode-result-tone;
+                    notice-text: root.notice-text; notice-action: root.notice-action; notice-second: root.notice-second; notice-tone: root.notice-tone;
                     mode-write-allowed: root.mode-write-allowed; ports: root.ports; viz-image: root.viz-image;
                     transport-strip: root.transport-strip; strip-x0: root.strip-x0; strip-w: root.strip-w;
                     transport-summary: root.transport-summary; brand-icon: root.brand-icon;
-                    open-dashboard(tab) => { if (tab == 0) { root.tip-muted = true; } root.open-dashboard(tab); }
-                    hide-flyout => { root.tip-muted = true; root.hide-flyout(); }
+                    can-check-bluetooth: root.can-check-bluetooth; ble-probe-busy: root.ble-probe-busy;
+                    ble-check-visible: root.ble-check-visible; ble-check-tone: root.ble-check-tone;
+                    ble-check-text: root.ble-check-text;
+                    open-dashboard(tab) => { root.appearance-open = false; if (tab == 0) { root.tip-muted = true; } root.open-dashboard(tab); }
+                    hide-flyout => { root.appearance-open = false; root.tip-muted = true; root.hide-flyout(); }
                     toggle-pin => { root.toggle-pin(); }
                     select-port(i) => { root.select-port(i); }
-                    set-viz-style(i) => { root.set-viz-style(i); }
-                    cycle-theme => { root.cycle-theme(); }
+                    toggle-appearance => { root.appearance-open = !root.appearance-open; }
                     set-history-window(i) => { root.set-history-window(i); }
                     set-y-scale-mode(i) => { root.set-y-scale-mode(i); }
                     viz-viewport-changed => { root.viz-viewport-changed(); }
@@ -395,12 +432,218 @@ export component QuickFlyoutWindow inherits Window {
                     confirm-mode-apply => { root.confirm-mode-apply(); }
                     cancel-mode-apply => { root.cancel-mode-apply(); }
                     toggle-connect => { root.toggle-connect(); }
+                    run-ble-probe => { root.run-ble-probe(); }
+                    dismiss-ble-check => { root.dismiss-ble-check(); }
+                    dismiss-mode-result => { root.dismiss-mode-result(); }
+                    dismiss-notice => { root.dismiss-notice(); }
+                    act-on-notice(i) => { root.act-on-notice(i); }
+                }
+            }
+
+            // Consolidated Graph Appearance popover (Option C: all 5 full style names + all 6 named palettes + Appearance link)
+            if root.appearance-open : Rectangle {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                background: transparent;
+
+                // Backdrop absorbs outside clicks to dismiss cleanly without leaking to underlying controls
+                TouchArea {
+                    clicked => { root.appearance-open = false; }
+                }
+
+                pop-card := Rectangle {
+                    width: min(264px, root.width - 20px);
+                    height: pop-col.preferred-height;
+                    x: clamp(body.appearance-at.x - fs.absolute-position.x + 24px - self.width, 10px, max(10px, root.width - self.width - 10px));
+                    // Open below the trigger so the live graph above remains unobstructed while choosing styles/palettes,
+                    // clamping upward automatically on short windows or when banners push the hero card downward.
+                    y: clamp(body.appearance-at.y - fs.absolute-position.y + 24px, 8px, max(8px, root.height - self.height - 8px));
+                    border-radius: 11px;
+                    background: dark ? #1b202b : #ffffff;
+                    border-width: 1px;
+                    border-color: dark ? #364052 : #c8d0de;
+                    drop-shadow-blur: 16px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: dark ? #00000090 : #0f172a28;
+
+                    // Prevent clicks on card padding from falling through to the dismiss backdrop
+                    TouchArea {}
+
+                    pop-col := VerticalLayout {
+                        padding: 8px;
+                        spacing: 5px;
+
+                        Text {
+                            text: "Graph style";
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            color: pal.quiet;
+                        }
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            for entry[i] in [
+                                { name: "Precision", desc: "300 W meter" },
+                                { name: "Pixel Current", desc: "LED history" },
+                                { name: "Oscilloscope", desc: "Sharp trace" },
+                                { name: "Radial", desc: "300 W arc" },
+                                { name: "Minimal", desc: "Area curve" },
+                            ] : Rectangle {
+                                height: 23px;
+                                border-radius: 6px;
+                                background: root.viz-style == i
+                                    ? pal.tint
+                                    : (ps-ta.has-hover ? pal.rule : transparent);
+                                border-width: root.viz-style == i ? 1px : 0px;
+                                border-color: pal.accent.transparentize(0.35);
+                                accessible-role: AccessibleRole.button;
+                                accessible-label: entry.name + ", " + entry.desc;
+                                accessible-action-default => { root.set-viz-style(i); }
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: entry.name;
+                                        font-size: 11.5px;
+                                        font-weight: root.viz-style == i ? 600 : 400;
+                                        color: root.viz-style == i ? pal.accent : pal.ink;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: entry.desc;
+                                        font-size: 10px;
+                                        color: pal.quiet;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                ps-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-viz-style(i); }
+                                }
+                                KeyTarget {
+                                    ring: pal.accent;
+                                    activated => { root.set-viz-style(i); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: pal.rule; }
+
+                        Text {
+                            text: "Graph palette";
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            color: pal.quiet;
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            for row in [0, 1, 2] : HorizontalLayout {
+                                spacing: 4px;
+                                for col in [0, 1] : pal-chip := Rectangle {
+                                    property <int> idx: row * 2 + col;
+                                    property <string> pname: idx == 0 ? "Default Green"
+                                        : idx == 1 ? "Graphite"
+                                        : idx == 2 ? "Cyberpunk"
+                                        : idx == 3 ? "Rainbow"
+                                        : idx == 4 ? "Ice"
+                                        : "Sunset";
+                                    horizontal-stretch: 1;
+                                    height: 23px;
+                                    border-radius: 6px;
+                                    background: root.theme-id == idx
+                                        ? pal.tint
+                                        : (pp-ta.has-hover ? pal.rule : pal.glass);
+                                    border-width: 1px;
+                                    border-color: root.theme-id == idx
+                                        ? pal.accent
+                                        : (pp-ta.has-hover ? pal.accent.transparentize(0.45) : pal.rule);
+                                    accessible-role: AccessibleRole.button;
+                                    accessible-label: self.pname + " graph palette";
+                                    accessible-action-default => { root.set-colour-theme(idx); }
+
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        spacing: 6px;
+                                        if root.theme-options.length > idx : Image {
+                                            width: 16px;
+                                            height: 10px;
+                                            y: 6.5px;
+                                            source: root.theme-options[idx].swatch;
+                                            image-fit: fill;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            overflow: elide;
+                                            text: pal-chip.pname;
+                                            font-size: 10.5px;
+                                            font-weight: root.theme-id == idx ? 600 : 400;
+                                            color: root.theme-id == idx ? pal.accent : pal.ink;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    pp-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.set-colour-theme(idx); }
+                                    }
+                                    KeyTarget {
+                                        ring: pal.accent;
+                                        activated => { root.set-colour-theme(idx); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: pal.rule; }
+
+                        HorizontalLayout {
+                            height: 20px;
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "App accent stays independent";
+                                font-size: 10px;
+                                color: pal.quiet;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: ap-link.preferred-width + 8px;
+                                height: 20px;
+                                border-radius: 5px;
+                                background: apl-ta.has-hover ? pal.tint : transparent;
+                                accessible-role: AccessibleRole.button;
+                                accessible-label: "Open Appearance workspace";
+                                accessible-action-default => { root.appearance-open = false; root.open-dashboard(1); }
+                                ap-link := Text {
+                                    text: "Appearance";
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    color: apl-ta.has-hover ? pal.ink : pal.accent;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                apl-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.appearance-open = false; root.open-dashboard(1); }
+                                }
+                                KeyTarget {
+                                    ring: pal.accent;
+                                    activated => { root.appearance-open = false; root.open-dashboard(1); }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             // Explanation of the transport strip. It stands on the strip and covers only the graph above it, and
             // stays inside the window, which itself is always placed inside the free desktop area.
-            if root.strip-tip-shown && root.strip-text != "" : Rectangle {
+            if root.strip-tip-shown && root.strip-text != "" && !root.appearance-open : Rectangle {
                 width: strip-lbl.preferred-width + 20px;
                 height: strip-lbl.preferred-height + 14px;
                 x: clamp(body.strip-tip.x - fs.absolute-position.x - self.width / 2, 10px, max(10px, root.width - self.width - 10px));
@@ -507,8 +750,11 @@ export component FullDashboardWindow inherits Window {
     in property <int> y-scale-mode: 0; // 0=Auto, 1=Fixed 300 W
     in property <int> pixel-pitch: 4;
     in property <bool> reduced-motion: false;
-    in property <bool> overview-transport: true;
-    in property <bool> flyout-transport: true;
+    /// When the Overview shows its transport history: 0 when a change lies in the range, 1 always, 2 never
+    in property <int> overview-history;
+    /// Whether it does so now
+    in property <bool> show-transport;
+    in property <int> flyout-history;
     in property <int> icon-choice: 0; // 0=MatrixCore, 1=KineticArc, 2=PulseRail
     in-out property <image> brand-icon-image;
 
@@ -539,13 +785,17 @@ export component FullDashboardWindow inherits Window {
     in property <[string]> graph-times;
     in property <string> graph-message;
     in property <string> reading-age;
+    in property <string> reading-note;
     in property <string> overview-average;
     in property <string> overview-peak;
+    in property <string> overview-lead;
     in property <string> overview-sub;
     // Session summary
     in property <string> hour-energy;
     in property <string> hour-peak;
     in property <string> hour-coverage;
+    /// Share of that hour, 0 to 1
+    in property <float> hour-covered;
     in property <string> open-sessions-label;
     in property <string> open-sessions;
     // Charger display
@@ -566,8 +816,8 @@ export component FullDashboardWindow inherits Window {
     in property <float> strip-x;
     in property <string> strip-text;
     callback inspect-transport(float);
-    callback toggle-overview-transport();
-    callback toggle-flyout-transport();
+    callback set-overview-history(int);
+    callback set-flyout-history(int);
     in property <float> event-x;
     in property <float> event-y;
     in property <length> event-lift: 28px;
@@ -601,12 +851,15 @@ export component FullDashboardWindow inherits Window {
     in property <string> metric2-val: "—";
     in property <string> event-summary-text: "";
     in property <string> transport-pill-text: "Disconnected";
+    in property <string> transport-pill-state;
     in property <string> transport-pill-short: "Disconnected";
-    // The Display & Night page explains a planned pause itself
-    property <bool> banner-shown: outage-banner-text != "" && !(health == 2 && active-tab == 2);
+    // The Display & Night page explains a planned pause itself, and Devices shows its own offline recovery banner.
+    property <bool> banner-shown: outage-banner-text != ""
+        && !(health == 2 && active-tab == 2)
+        && !(health == 3 && active-tab == 3 && recovery-banner-kind == 3);
     in property <string> outage-banner-text: "";
     in property <color> selected-port-accent: #5ce6b1;
-    in property <string> selected-port-title: "All Ports · Total Output";
+    in property <string> selected-port-title: "All ports";
 
     // Charging mode
     in property <int> active-mode: 0;
@@ -614,6 +867,12 @@ export component FullDashboardWindow inherits Window {
     in property <string> confirm-mode-name: "";
     in property <string> mode-status-text: "Read-only";
     in property <bool> mode-busy: false;
+    in property <string> mode-result-text;
+    in property <int> mode-result-tone: 0;
+    in property <string> notice-text;
+    in property <string> notice-action;
+    in property <string> notice-second;
+    in property <int> notice-tone: 1;
     in property <bool> mode-write-allowed: false;
 
     // Settings of the charger's display. The page itself has its data in `DisplayNight`.
@@ -637,6 +896,8 @@ export component FullDashboardWindow inherits Window {
     in property <string> monitoring-status-text: "Disconnected";
     in property <string> gateway-status-text: "No Cloud gateway session stored";
     in property <string> monitoring-telemetry-text: "Waiting for telemetry";
+    /// The change that made the present transport the one in use. Empty: none since the start
+    in property <string> last-change-text;
     in property <string> account-feedback-text: "";
     in property <string> setup-material-note: "";
     in property <bool> account-busy: false;
@@ -693,9 +954,12 @@ export component FullDashboardWindow inherits Window {
     in property <string> wp-last-uploaded-id: "";
     in property <image> wp-preview-image;
 
-    // System & Diagnostics
+    // System & Diagnostics + shared passive Bluetooth check feedback
     in property <bool> ble-probe-busy: false;
-    in property <string> ble-probe-result: "Idle · listen-only passive check (no BLE connection)";
+    in property <string> ble-probe-result: "";
+    in property <bool> ble-check-visible: false;
+    in property <int> ble-check-tone: 0; // 0=none, 1=checking, 2=detected, 3=not detected/cancelled, 4=unavailable/failed
+    in property <string> ble-check-text: "";
     in property <bool> mode-ble-allowed: false;
     in property <bool> mode-cloud-allowed: false;
     in property <bool> auto-connect: true;
@@ -704,9 +968,10 @@ export component FullDashboardWindow inherits Window {
     in property <bool> close-to-tray: false;
     in property <bool> start-minimized: false;
     in property <bool> start-with-windows: false;
-    in property <string> autostart-owner-text: "Development copy — Windows autostart untouched";
+    in property <string> autostart-owner-text: "Development copy, Windows autostart untouched";
     in property <bool> csv-logging: false;
     in property <string> csv-dir-text: "";
+    in property <string> csv-note;
     in property <string> logs-dir-text: "";
     in property <string> firmware-text: "MCU —";
     in property <string> diagnostics-text: "";
@@ -771,6 +1036,10 @@ export component FullDashboardWindow inherits Window {
     callback sync-clock();
     callback select-transport(int);
     callback run-ble-probe();
+    callback dismiss-ble-check();
+    callback dismiss-mode-result();
+    callback dismiss-notice();
+    callback act-on-notice(int);
     callback toggle-pref(string);
     callback open-csv-folder();
     callback open-logs-folder();
@@ -904,6 +1173,7 @@ export component FullDashboardWindow inherits Window {
                     health: root.health;
                     live-accent: pal.accent;
                     text: root.header-compact ? root.transport-pill-short : root.transport-pill-text;
+                    state: root.transport-pill-state;
                     // Details and the Connect or Disconnect button are on the Devices page
                     clicked => { root.active-tab = 3; }
                 }
@@ -967,7 +1237,7 @@ export component FullDashboardWindow inherits Window {
         }
 
         // Contextual unconfigured profile banner (gives 1-click access to Setup & Devices)
-        if !has-configured-charger && !is-demo && outage-banner-text == "" : Rectangle {
+        if !has-configured-charger && !is-demo && outage-banner-text == "" && notice-text == "" : Rectangle {
             height: 32px;
             border-radius: 8px;
             background: dark ? #102420 : #ecfdf5;
@@ -1069,21 +1339,129 @@ export component FullDashboardWindow inherits Window {
                     height: 20px;
                     y: 5px;
                     border-radius: 5px;
-                    background: #10d98e;
+                    background: ble-probe-busy ? (dark ? #1c293d : #cbd5e1) : #10d98e;
+                    opacity: ble-probe-busy ? 0.85 : 1.0;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: ble-probe-busy ? "Checking Bluetooth" : "Check Bluetooth";
+                    accessible-action-default => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
                         Text {
-                            text: "Check BLE";
+                            text: ble-probe-busy ? "Checking Bluetooth…" : "Check Bluetooth";
                             font-size: 9.5px;
                             font-weight: 700;
-                            color: #052017;
+                            color: ble-probe-busy ? (dark ? #7dd3fc : #334155) : #052017;
                             vertical-alignment: center;
                         }
                     }
                     TouchArea {
+                        enabled: !root.ble-probe-busy;
+                        mouse-cursor: ble-probe-busy ? default : pointer;
+                        clicked => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
+                    }
+                }
+            }
+        }
+
+        // What failed in the background, and what became of a change of the charging mode: its menu has closed by then
+        if root.notice-text != "" : NoticeBar {
+            dark: root.dark; pal: root.pal;
+            tone: root.notice-tone; text: root.notice-text; action: root.notice-action; second: root.notice-second;
+            act(i) => { root.act-on-notice(i); }
+            dismiss => { root.dismiss-notice(); }
+        }
+        if root.mode-result-text != "" : NoticeBar {
+            dark: root.dark; pal: root.pal;
+            tone: root.mode-result-tone; text: root.mode-result-text;
+            dismiss => { root.dismiss-mode-result(); }
+        }
+
+        // Shared passive Bluetooth check progress / completion bar (single location across all Dashboard workspaces;
+        // remains visible after Cloud recovers and the outage banner disappears until dismissed or expired).
+        if ble-check-visible : Rectangle {
+            min-height: 30px;
+            border-radius: 8px;
+            background: ble-check-tone == 1
+                ? (dark ? #132030 : #eff6ff)
+                : ble-check-tone == 2
+                ? (dark ? #0f241f : #ecfdf5)
+                : ble-check-tone == 4
+                ? (dark ? #261e12 : #fffbeb)
+                : (dark ? #191f28 : #f1f5f9);
+            border-width: 1px;
+            border-color: ble-check-tone == 1
+                ? (dark ? #2c4e75 : #93c5fd)
+                : ble-check-tone == 2
+                ? (dark ? #1f5c4a : #6ee7b7)
+                : ble-check-tone == 4
+                ? (dark ? #78521a : #fcd34d)
+                : (dark ? #303a49 : #cbd5e1);
+
+            HorizontalLayout {
+                padding-left: 11px;
+                padding-right: 11px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        y: 5px;
+                        border-radius: 3.5px;
+                        background: ble-check-tone == 1
+                            ? #38bdf8
+                            : ble-check-tone == 2
+                            ? #10d98e
+                            : ble-check-tone == 4
+                            ? #f59e0b
+                            : (dark ? #94a3b8 : #64748b);
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.ble-check-text;
+                        font-size: 10.5px;
+                        font-weight: 500;
+                        color: ble-check-tone == 1
+                            ? (dark ? #bae6fd : #1d4ed8)
+                            : ble-check-tone == 2
+                            ? (dark ? #a7f3d0 : #047857)
+                            : ble-check-tone == 4
+                            ? (dark ? #fde68a : #92400e)
+                            : pal.ink;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if !root.ble-probe-busy : Rectangle {
+                    height: 20px;
+                    border-radius: 5px;
+                    background: ble-dsm-ta.has-hover ? (dark ? #2a3342 : #e2e8f0) : transparent;
+                    border-width: 1px;
+                    border-color: dark ? #364152 : #cbd5e1;
+                    accessible-role: AccessibleRole.button;
+                    accessible-label: "Dismiss Bluetooth check result";
+                    accessible-action-default => { root.dismiss-ble-check(); }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: "Dismiss";
+                            font-size: 9.5px;
+                            font-weight: 600;
+                            color: pal.quiet;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ble-dsm-ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.run-ble-probe(); }
+                        clicked => { root.dismiss-ble-check(); }
                     }
                 }
             }
@@ -1148,7 +1526,7 @@ export component FullDashboardWindow inherits Window {
                             height: root.readout-h; spacing: root.width < 990px ? 24px : 38px;
                             pal: root.pal; number: root.hero-watts-num; has-unit: root.hero-has-unit;
                             unit-colour: root.selected-port >= 0 ? root.selected-port-accent : pal.accent;
-                            note: root.overview-sub; average: root.overview-average; peak: root.overview-peak;
+                            lead: root.overview-lead; note: root.overview-sub; average: root.overview-average; peak: root.overview-peak;
                         }
                     }
                     Rectangle {
@@ -1162,7 +1540,7 @@ export component FullDashboardWindow inherits Window {
                             message: root.graph-message;
                             target-x: root.scrub-x; target-y: root.scrub-y; tooltip: root.scrub-text;
                             event-x: root.event-x; event-y: root.event-y; event-lift: root.event-lift; event-label: root.event-summary-text;
-                            show-strip: root.overview-transport; strip: root.transport-strip;
+                            show-strip: root.show-transport; strip-room: root.overview-history != 2; strip: root.transport-strip;
                             strip-labels: root.transport-labels; strip-summary: root.transport-summary;
                             strip-marks: root.transport-marks;
                             strip-x: root.strip-x; strip-text: root.strip-text;
@@ -1183,10 +1561,9 @@ export component FullDashboardWindow inherits Window {
                             }
                             range-btn := TouchArea { mouse-cursor: pointer; clicked => { root.set-history-window(i); } }
                         }
-                        Text {
-                            horizontal-stretch: 1; min-width: 0px;
-                            text: root.reading-age; color: pal.quiet; font-size: 11px;
-                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        ReadingAge {
+                            horizontal-stretch: 1;
+                            pal: root.pal; text: root.reading-age; note: root.reading-note;
                         }
                         Rectangle {
                             width: 100px; height: 30px; y: 14px; border-radius: 7px;
@@ -1214,7 +1591,7 @@ export component FullDashboardWindow inherits Window {
                                 Text { text: "Ports"; font-size: 13px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
                                 if root.selected-port >= 0 : Rectangle {
-                                    width: 80px;
+                                    width: 86px;
                                     Path {
                                         x: 7px; y: 5px; width: 12px; height: 11px;
                                         viewbox-width: 12; viewbox-height: 11;
@@ -1259,7 +1636,10 @@ export component FullDashboardWindow inherits Window {
                                 HorizontalLayout {
                                     height: 28px; alignment: space-between;
                                     Text { text: "Charger load"; font-size: 15px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
-                                    Text { text: root.load-text; font-size: 21px; font-weight: 600; color: pal.accent; vertical-alignment: center; }
+                                    Text {
+                                        text: root.load-text; font-size: 21px; font-weight: 600; vertical-alignment: center;
+                                        color: health == 1 ? (dark ? #fcd34d : #b45309) : health >= 2 ? pal.quiet : pal.accent;
+                                    }
                                 }
                                 Air { least: 5px; most: 22px; }
                                 load-bar := Rectangle {
@@ -1269,7 +1649,7 @@ export component FullDashboardWindow inherits Window {
                                         border-radius: 1px; background: pal.track;
                                         Rectangle {
                                             x: 0px; width: parent.width*clamp(root.load-ratio*50 - k,0,1);
-                                            background: pal.accent; border-radius: 1px;
+                                            background: health == 1 ? (dark ? #f59e0b : #d97706) : pal.accent; border-radius: 1px;
                                         }
                                     }
                                 }
@@ -1340,11 +1720,17 @@ export component FullDashboardWindow inherits Window {
                             border-radius: 17px; border-width: 1px; border-color: pal.rule; background: pal.surface;
                             VerticalLayout {
                                 padding: root.rail-pad;
-                                Text { height: 22px; text: "Session summary"; font-size: 15px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                                HorizontalLayout {
+                                    height: 22px; spacing: 9px;
+                                    Text { text: "Session summary"; font-size: 15px; font-weight: 600; color: pal.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                    // The period of the rows down to the line. The open sessions below it name their own
+                                    Text { text: "Last hour"; font-size: 12px; color: pal.quiet; vertical-alignment: center; }
+                                }
                                 Air { least: 3px; most: 18px; }
-                                FactRow { pal: root.pal; large: root.rail-w >= 480px; label: "Energy · last hour"; value: root.hour-energy; }
-                                FactRow { pal: root.pal; large: root.rail-w >= 480px; label: "Peak · last hour"; value: root.hour-peak; }
-                                FactRow { pal: root.pal; large: root.rail-w >= 480px; label: "Readings"; value: root.hour-coverage; }
+                                FactRow { pal: root.pal; large: root.rail-w >= 480px; label: "Energy"; value: root.hour-energy; spoken: self.value + " in the last hour"; }
+                                FactRow { pal: root.pal; large: root.rail-w >= 480px; label: "Peak"; value: root.hour-peak; spoken: self.value + " in the last hour"; }
+                                FactRow { pal: root.pal; large: root.rail-w >= 480px; label: "Readings"; value: root.hour-coverage; share: root.hour-covered; spoken: self.value + " in the last hour"; }
+                                Rectangle { height: 1px; background: pal.rule; }
                                 FactRow { pal: root.pal; large: root.rail-w >= 480px; label: root.open-sessions-label; value: root.open-sessions; }
                             }
                         }
@@ -1371,11 +1757,11 @@ export component FullDashboardWindow inherits Window {
                 page: root.width - 36px - 2 * parent.inset;
                 pal: root.pal; dark: root.dark; brand-icon: root.brand-icon-image;
                 graph-style: root.graph-style; graph-palette: root.graph-palette; palette-swatches: root.palette-swatches;
-                y-scale-mode: root.y-scale-mode; overview-transport: root.overview-transport;
+                y-scale-mode: root.y-scale-mode; overview-history: root.overview-history;
                 viz-style: root.viz-style; theme-id: root.theme-id; theme-options: root.theme-options;
                 theme-swatch: root.theme-swatch-image; colour-mapping: root.colour-mapping;
                 pixel-pitch: root.pixel-pitch;
-                flyout-transport: root.flyout-transport; slots: root.colour-slots; editing: root.editing-colour-slot;
+                flyout-history: root.flyout-history; slots: root.colour-slots; editing: root.editing-colour-slot;
                 feedback: root.appearance-feedback; icon-choice: root.icon-choice; icon-options: root.icon-options;
                 reduced-motion: root.reduced-motion;
                 set-graph-style(i) => { root.set-graph-style(i); }
@@ -1389,8 +1775,8 @@ export component FullDashboardWindow inherits Window {
                 pick-colour-slot(i) => { root.pick-colour-slot(i); }
                 set-icon-choice(i) => { root.set-icon-choice(i); }
                 reset-appearance(i) => { root.reset-appearance(i); }
-                toggle-overview-transport => { root.toggle-overview-transport(); }
-                toggle-flyout-transport => { root.toggle-flyout-transport(); }
+                set-overview-history(i) => { root.set-overview-history(i); }
+                set-flyout-history(i) => { root.set-flyout-history(i); }
                 toggle-theme => { root.toggle-theme(); }
                 toggle-reduced-motion => { root.toggle-reduced-motion(); }
                 apply-colour-hex(slot, hex) => { root.apply-colour-hex(slot, hex); }
@@ -1519,14 +1905,18 @@ export component FullDashboardWindow inherits Window {
                             Rectangle {
                                 height: 26px;
                                 border-radius: 6px;
-                                background: dark ? #1c293d : #ffffff;
+                                background: ble-probe-busy ? (dark ? #162233 : #e2e8f0) : (dark ? #1c293d : #ffffff);
                                 border-width: 1px;
                                 border-color: dark ? #31537a : #93c5fd;
+                                opacity: ble-probe-busy ? 0.8 : 1.0;
+                                accessible-role: AccessibleRole.button;
+                                accessible-label: ble-probe-busy ? "Checking Bluetooth" : "Check Bluetooth";
+                                accessible-action-default => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
                                 HorizontalLayout {
                                     padding-left: 9px;
                                     padding-right: 9px;
                                     Text {
-                                        text: ble-probe-busy ? "Listening..." : "Check Bluetooth Nearby";
+                                        text: ble-probe-busy ? "Checking Bluetooth…" : "Check Bluetooth";
                                         font-size: 10px;
                                         font-weight: 600;
                                         color: dark ? #7dd3fc : #1d4ed8;
@@ -1534,6 +1924,7 @@ export component FullDashboardWindow inherits Window {
                                     }
                                 }
                                 TouchArea {
+                                    enabled: !root.ble-probe-busy;
                                     mouse-cursor: ble-probe-busy ? default : pointer;
                                     clicked => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
                                 }
@@ -1607,7 +1998,7 @@ export component FullDashboardWindow inherits Window {
                                 TelemetryPill {
                                     dark: root.dark;
                                     health: root.health;
-                                    text: root.transport-pill-text;
+                                    text: root.transport-pill-text; state: root.transport-pill-state;
                                     clickable: false;
                                 }
                             }
@@ -1713,6 +2104,23 @@ export component FullDashboardWindow inherits Window {
                                             overflow: elide;
                                         }
                                     }
+
+                                    if root.last-change-text != "" : HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Last change:";
+                                            width: 78px;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            color: dark ? #8a99b0 : #64748b;
+                                        }
+                                        Text {
+                                            text: root.last-change-text;
+                                            font-size: 10px;
+                                            color: dark ? #94a3b8 : #475569;
+                                            overflow: elide;
+                                        }
+                                    }
                                 }
                             }
 
@@ -1769,14 +2177,20 @@ export component FullDashboardWindow inherits Window {
                                 if transport-idx == 0 : Rectangle {
                                     height: 28px;
                                     border-radius: 7px;
-                                    background: prb-ta.has-hover ? (dark ? #1c2c40 : #dbeafe) : (dark ? #142133 : #f8fafc);
+                                    background: ble-probe-busy
+                                        ? (dark ? #142133 : #e2e8f0)
+                                        : prb-ta.has-hover ? (dark ? #1c2c40 : #dbeafe) : (dark ? #142133 : #f8fafc);
                                     border-width: 1px;
                                     border-color: dark ? #2c4a6b : #93c5fd;
+                                    opacity: ble-probe-busy ? 0.8 : 1.0;
+                                    accessible-role: AccessibleRole.button;
+                                    accessible-label: ble-probe-busy ? "Checking Bluetooth" : "Check Bluetooth";
+                                    accessible-action-default => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
                                     HorizontalLayout {
                                         padding-left: 11px;
                                         padding-right: 11px;
                                         Text {
-                                            text: ble-probe-busy ? "Listening (12 s)..." : "Check Nearby Bluetooth";
+                                            text: ble-probe-busy ? "Checking Bluetooth…" : "Check Bluetooth";
                                             font-size: 10px;
                                             font-weight: 600;
                                             color: dark ? #7dd3fc : #1d4ed8;
@@ -1785,17 +2199,11 @@ export component FullDashboardWindow inherits Window {
                                         }
                                     }
                                     prb-ta := TouchArea {
+                                        enabled: !root.ble-probe-busy;
                                         mouse-cursor: ble-probe-busy ? default : pointer;
                                         clicked => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
                                     }
                                 }
-                            }
-
-                            if transport-idx == 0 && ble-probe-result != "" : Text {
-                                text: "Bluetooth check: " + root.ble-probe-result;
-                                font-size: 9.5px;
-                                color: dark ? #8a99b0 : #64748b;
-                                overflow: elide;
                             }
                         }
                     }
@@ -2403,7 +2811,7 @@ export component FullDashboardWindow inherits Window {
                                     padding-top: 5px;
                                     padding-bottom: 5px;
                                     Text {
-                                        text: "Showing cached chargers · " + root.inventory-error-text;
+                                        text: "Showing cached chargers. " + root.inventory-error-text;
                                         font-size: 9.5px;
                                         color: dark ? #fda4af : #be123c;
                                         wrap: word-wrap;
@@ -2456,7 +2864,7 @@ export component FullDashboardWindow inherits Window {
                                                             vertical-alignment: center;
                                                         }
                                                         Text {
-                                                            text: "· " + dev.online-text;
+                                                            text: dev.online-text;
                                                             font-size: 9.5px;
                                                             font-weight: 600;
                                                             color: dev.is-online
@@ -2496,7 +2904,7 @@ export component FullDashboardWindow inherits Window {
                                                     }
                                                 }
 
-                                                if !dev.is-configured : Rectangle {
+                                                if !dev.is-configured && !dev.unfinished : Rectangle {
                                                     height: 24px;
                                                     y: 13px;
                                                     border-radius: 5px;
@@ -2633,7 +3041,11 @@ export component FullDashboardWindow inherits Window {
                     }
                     HorizontalLayout {
                         alignment: space-between;
-                        Text { text: "Record local CSV telemetry log"; font-size: 11px; color: dark ? #e2e8f0 : #1e293b; vertical-alignment: center; }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "Record local CSV telemetry log"; font-size: 11px; color: dark ? #e2e8f0 : #1e293b; }
+                            if root.csv-note != "" : Text { text: root.csv-note; font-size: 9.5px; color: dark ? #fbbf24 : #b45309; wrap: word-wrap; }
+                        }
                         MiniSwitch { checked: root.csv-logging; dark: root.dark; accent: pal.accent; toggled => { root.toggle-pref("csv"); } }
                     }
 
@@ -3132,7 +3544,7 @@ export component FullDashboardWindow inherits Window {
                             height: 18px;
                             border-radius: 4px;
                             background: #0a0e14c0;
-                            hint-lbl := Text { text: "Drag to position · Scroll to zoom"; font-size: 10px; color: #cbd5e1; }
+                            hint-lbl := Text { text: "Drag to position, scroll to zoom"; font-size: 10px; color: #cbd5e1; }
                         }
                     }
                 }
@@ -3502,6 +3914,8 @@ export component FullDashboardWindow inherits Window {
             active-mode: root.active-mode; confirm-mode: root.confirm-mode;
             confirm-mode-name: root.confirm-mode-name; mode-status-text: root.mode-status-text;
             mode-busy: root.mode-busy; mode-write-allowed: root.mode-write-allowed;
+            mode-result-text: root.mode-result-text; mode-result-tone: root.mode-result-tone;
+            dismiss-mode-result => { root.dismiss-mode-result(); }
             request-mode(m) => { root.request-mode(m); }
             confirm-mode-apply => { root.confirm-mode-apply(); root.overview-menu = 0; }
             cancel-mode-apply => { root.cancel-mode-apply(); root.overview-menu = 0; }
@@ -3512,7 +3926,7 @@ export component FullDashboardWindow inherits Window {
             border-radius: 12px; background: pal.glass; border-width: 1px; border-color: pal.rule;
             palette-menu := VerticalLayout {
                 padding: 8px;
-                for name[i] in ["Aurora","Jade","Sunset","Spectrum"] : Rectangle {
+                for name[i] in ["Aurora","Jade","Sunset","Rainbow"] : Rectangle {
                     height: 34px;
                     border-radius: 7px;
                     background: root.graph-palette == i ? pal.tint : pbtn.has-hover ? pal.rule : transparent;

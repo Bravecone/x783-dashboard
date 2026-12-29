@@ -66,11 +66,8 @@ impl AppController {
         } else {
             (83, 96, 112)
         };
-        pal.accent = if dark {
-            (99, 235, 192)
-        } else {
-            (0, 142, 116)
-        };
+        // Keep the independent application accent from `resolved_palette` (Rainbow on fresh installs,
+        // Default Green on migrated pre-r5.6.9 profiles, or any user custom accent).
         pal
     }
 
@@ -113,8 +110,8 @@ impl AppController {
         data.selected = Some(sample.timestamp);
         let watts = data.port.map_or(sample.total, |i| sample.ports[i]);
         let mut tip = format!(
-            "{}{}     {watts:.1} W",
-            if hit.bucket { "Peak · " } else { "" },
+            "{}{watts:.1} W at {}",
+            if hit.bucket { "Peak " } else { "" },
             overview::time_label(sample.timestamp, true)
         );
         let readings = self
@@ -131,7 +128,8 @@ impl AppController {
                 .and_then(x783_protocol::handshake_protocol_name)
                 .filter(|s| *s != "None")
                 .unwrap_or("");
-            tip.push_str(&format!("\n{proto}   {:.1} V · {:.1} A", r.volts, r.amps));
+            let lead = if proto.is_empty() { String::new() } else { format!("{proto}, ") };
+            tip.push_str(&format!("\n{lead}{:.1} V, {:.1} A", r.volts, r.amps));
         }
         if data.port.is_none() {
             for (i, w) in sample.ports.iter().enumerate().filter(|(_, w)| **w > 0.) {
@@ -140,11 +138,8 @@ impl AppController {
                     .and_then(|r| r.protocol)
                     .and_then(x783_protocol::handshake_protocol_name)
                     .filter(|s| *s != "None")
-                    .unwrap_or("");
-                tip.push_str(&format!(
-                    "\n{}  {proto}     {w:.1} W",
-                    PortIdentity::for_record(i).short
-                ));
+                    .map_or_else(String::new, |p| format!(" ({p})"));
+                tip.push_str(&format!("\n{}: {w:.1} W{proto}", PortIdentity::for_record(i).short));
             }
         }
         if watts == 0. {
@@ -184,7 +179,8 @@ impl AppController {
         let health = win.get_health();
         let live = health == UiHealth::Live as i32;
         let stale = health == UiHealth::Stale as i32;
-        let cadence = overview::observed_cadence(window.samples).unwrap_or(poll);
+        let asked = window.samples.iter().rev().find(|s| !s.planned_gap).map_or(poll, |s| s.acquired.poll_s.max(0.5));
+        let cadence = overview::observed_cadence(window.samples).unwrap_or(asked);
         let age = window
             .samples
             .iter()
@@ -192,27 +188,13 @@ impl AppController {
             .find(|s| !s.planned_gap)
             .map(|s| (window.end - s.timestamp).max(0.));
         let fresh = live && age.is_some_and(|dt| dt <= cadence * 1.5 + 2.0);
-        win.set_reading_age(match age {
-            Some(dt) if stale => {
-                format!("Delayed · last reading {dt:.0}s ago").into()
-            }
-            Some(dt) if live && !fresh => {
-                format!("Waiting · last reading {dt:.0}s ago").into()
-            }
-            Some(dt) if live => {
-                let cadence_r = cadence.round() as u64;
-                let poll_r = poll.round() as u64;
-                if cadence_r != poll_r {
-                    format!("Updated {dt:.0}s ago · ~{cadence_r}s cadence").into()
-                } else {
-                    format!("Updated {dt:.0}s ago · ~{poll_r}s interval").into()
-                }
-            }
-            _ => SharedString::new(),
-        });
+        let (state, note) = self.reading_status(self.ui_health(), window.samples, window.end);
+        win.set_reading_age(state.into());
+        win.set_reading_note(note.into());
         let size = (win.get_plot_w().max(120.), win.get_plot_h().max(64.), scale);
         let axis = size.0 - 16.;
-        let transport = self.appearance.overview_transport.then(|| self.transport_history(&window));
+        let transport = self.transport_history(&window).shown_by(self.appearance.overview_history);
+        win.set_show_transport(transport.is_some());
         let labels = transport.as_ref().map(|t| Self::label_rows(t, axis)).unwrap_or_default();
         if let Some(t) = &transport {
             win.set_transport_strip(t.strip(size.0, 8., scale, pal));
@@ -233,7 +215,10 @@ impl AppController {
         let (average, peak) = Self::range_texts(&stats);
         win.set_overview_average(average);
         win.set_overview_peak(peak);
-        win.set_graph_message(Self::range_message(&stats, self.ui_health()).into());
+        let before = timing.before.map(|(ts, _, how)| (ts, how));
+        win.set_graph_message(
+            overview::graph_empty_message(&window, self.inspected_port, before, self.ui_health()).into(),
+        );
 
         // The right rail is always charger-wide, independent of isolation and zoom.
         let cutoff = window.end - 3600.;
@@ -253,16 +238,15 @@ impl AppController {
             "—".into()
         });
         win.set_hour_peak(energy.peak.map_or_else(|| "—".into(), |p| format!("{p:.1} W").into()));
-        win.set_hour_coverage(
-            if energy.seconds <= 0. {
-                "None in the last hour".to_string()
-            } else if energy.seconds + ends < 3600. {
-                format!("Partial · {} of 60 min", ((energy.seconds / 60.).floor() as u32).clamp(1, 59))
-            } else {
-                "Complete · 60 min".to_string()
-            }
-            .into(),
-        );
+        let minutes = if energy.seconds <= 0. {
+            0
+        } else if energy.seconds + ends < 3600. {
+            ((energy.seconds / 60.).floor() as u32).clamp(1, 59)
+        } else {
+            60
+        };
+        win.set_hour_coverage(if minutes == 0 { "None".into() } else { format!("{minutes} of 60 min").into() });
+        win.set_hour_covered(minutes as f32 / 60.);
         let (label, sessions) = self.open_sessions_text();
         win.set_open_sessions_label(label.into());
         win.set_open_sessions(sessions.into());
@@ -325,7 +309,7 @@ impl AppController {
                             return None;
                         }
                         Some(format!(
-                            "{} · {before} → {after}",
+                            "{}: {before} → {after}",
                             PortIdentity::for_record(p).short
                         ))
                     });
@@ -333,9 +317,8 @@ impl AppController {
                     fallback = Some((h, label));
                     break;
                 }
-                if let Some((idx, _, txt)) = &event
+                if let Some((idx, _, description)) = &event
                     && *idx == i
-                    && let Some((_, description)) = txt.split_once("  ·  ")
                     && self
                         .inspected_port
                         .is_none_or(|p| description.starts_with(&PortIdentity::for_record(p).short))
@@ -343,7 +326,7 @@ impl AppController {
                     fallback = Some((
                         h,
                         description
-                            .split("   ")
+                            .split(", ")
                             .next()
                             .unwrap_or_default()
                             .to_owned(),
@@ -432,16 +415,6 @@ impl AppController {
             average.map_or_else(|| "—".into(), |w| format!("{w:.1} W").into()),
             stats.peak.map_or_else(|| "—".into(), |w| format!("{w:.1} W").into()),
         )
-    }
-
-    /// Text in the graph when there is nothing to draw.
-    pub(super) fn range_message(stats: &overview::Stats, health: UiHealth) -> &'static str {
-        match stats.peak {
-            None if health as i32 >= 2 => "No readings in this range",
-            None => "Waiting for readings",
-            Some(0.) => "No power drawn",
-            _ => "",
-        }
     }
 
     /// Names in the strip.

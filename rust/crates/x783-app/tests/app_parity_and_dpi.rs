@@ -192,8 +192,8 @@ fn headless_selftest_and_100_150_dpi_renders() {
         "dashboard_devices_150dpi.png",
         "setup_welcome_100dpi.png",
         "setup_welcome_150dpi.png",
-        "setup_enrollment_100dpi.png",
-        "setup_enrollment_150dpi.png",
+        "setup_connection_100dpi.png",
+        "setup_connection_150dpi.png",
     ] {
         let p = tmp.path().join(fname);
         let meta = std::fs::metadata(&p).unwrap_or_else(|_| panic!("missing {fname}"));
@@ -364,6 +364,7 @@ fn historical_graphs_use_actual_timestamps_for_layout_gaps_and_inspection() {
             window_start: w_start,
             window_end: w_end,
             planned_gaps: &planned,
+            before: None,
             transport: None,
             inspected_port: None,
             y_scale_mode: YAxisScaleMode::Auto,
@@ -387,6 +388,7 @@ fn historical_graphs_use_actual_timestamps_for_layout_gaps_and_inspection() {
             window_start: w_start,
             window_end: w_end,
             planned_gaps: &planned,
+            before: None,
             transport: None,
             inspected_port: None,
             y_scale_mode: YAxisScaleMode::Auto,
@@ -534,15 +536,9 @@ fn wallpaper_composition_state_transitions_duplicate_guard_and_thumbnail_cache()
     assert_eq!(ctrl.wp_upload_state, WallpaperUploadState::Stored);
     let uploaded_id = ctrl.wp_last_uploaded_id.clone();
     assert!(!uploaded_id.is_empty());
-    assert!(
-        paths
-            .local_dir
-            .join("wallpapers")
-            .join("030002")
-            .join(format!("{uploaded_id}.jpg"))
-            .is_file(),
-        "uploaded custom wallpaper must be cached locally for Stored Wallpapers thumbnails"
-    );
+    let kept = ctrl.simulation().unwrap().pictures.as_ref().unwrap().path().join(format!("{uploaded_id}.jpg"));
+    assert!(kept.is_file(), "the gallery shows the uploaded picture");
+    assert!(!paths.local_dir.join("wallpapers").exists(), "a simulated upload stays out of the real pictures");
 
     // Calling start_wallpaper_upload again in Stored state is a no-op (prevents duplicate upload)
     ctrl.start_wallpaper_upload();

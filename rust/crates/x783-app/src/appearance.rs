@@ -282,8 +282,42 @@ impl GraphPalette {
             (Self::Jade, false) => &[(0,152,136), (0,133,102)],
             (Self::Sunset, true) => &[(183,153,255), (253,143,176), (255,189,114)],
             (Self::Sunset, false) => &[(128,80,200), (197,83,142), (216,105,59)],
-            (Self::Spectrum, true) => &[(255,131,162),(255,203,120),(110,237,175),(87,220,228),(139,155,255),(229,155,255)],
-            (Self::Spectrum, false) => &[(190,70,112),(198,112,24),(0,134,102),(0,143,162),(71,90,210),(152,81,190)],
+            // Shared authoritative Rainbow stops with ColourTheme::Rainbow for consistent rendering
+            // across Dashboard Overview and Flyout (serde name stays "spectrum" for compatibility).
+            (Self::Spectrum, true) => STOPS_RAINBOW_DARK,
+            (Self::Spectrum, false) => STOPS_RAINBOW_LIGHT,
+        }
+    }
+}
+
+/// When a graph shows which transport supplied its readings. The Overview and the Flyout each have their own choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportDisplay {
+    /// While a completed change of transport lies in the range of the graph.
+    #[default]
+    OnChange = 0,
+    Always = 1,
+    Never = 2,
+}
+
+impl TransportDisplay {
+    pub const ALL: [Self; 3] = [Self::OnChange, Self::Always, Self::Never];
+
+    pub fn from_index(idx: i32) -> Self {
+        Self::ALL.into_iter().find(|d| d.index() == idx).unwrap_or_default()
+    }
+
+    pub const fn index(self) -> i32 {
+        self as i32
+    }
+
+    /// Whether a graph is to show its history, given whether a change lies in its range.
+    pub const fn shows(self, changed: bool) -> bool {
+        match self {
+            Self::OnChange => changed,
+            Self::Always => true,
+            Self::Never => false,
         }
     }
 }
@@ -301,7 +335,10 @@ pub struct AppearanceSettings {
     pub mapping: ColourMapping,
     /// Historical Y-axis scaling (`Auto` adaptive ceiling with hysteresis vs. `Fixed300W`).
     pub y_scale_mode: YAxisScaleMode,
-    /// Optional `#RRGGBB` override for the active accent colour (empty = theme default).
+    /// Independent application UI accent theme (decoupled from Overview and Flyout graph palettes).
+    /// Fresh installations default to Rainbow; pre-r5.6.9 profiles migrate to Default Green.
+    pub accent_theme: ColourTheme,
+    /// Optional `#RRGGBB` override for the active accent colour (empty = `accent_theme` default).
     pub custom_accent: String,
     /// Individual `#RRGGBB` colours for C1, C2, C3, C4, C5, C6, A, DC.
     pub port_colours: [String; PORT_COUNT],
@@ -309,18 +346,52 @@ pub struct AppearanceSettings {
     pub pixel_pitch: u8,
     /// Disables flowing pixel motion & value interpolation transitions (0 FPS when idle).
     pub reduced_motion: bool,
-    /// Transport history below the Overview graph, and marks at its changes.
+    /// Transport history below the Overview graph, and marks at its changes: whether it may appear at all. Versions
+    /// before r5.6.3 know only this; it is kept in step with `overview_history`.
     pub overview_transport: bool,
-    /// The same for the historical styles of the flyout.
+    /// When it appears.
+    pub overview_history: TransportDisplay,
+    /// The same pair for the historical styles of the flyout. Versions before r5.6.4 know only the first.
     pub flyout_transport: bool,
+    pub flyout_history: TransportDisplay,
     /// Selected application icon (independent of dashboard colour theme).
     pub icon_choice: AppIconChoice,
 }
 
 impl Default for AppearanceSettings {
+    /// Factory defaults for fresh installations (r5.6.9):
+    /// Dark theme, independent UGREEN green application accent, Overview Line + Rainbow (`Spectrum`),
+    /// Flyout Minimal + Rainbow (`Gradient`). Existing saved profiles retain their preferences via `load()`.
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 4,
+            dark: true,
+            visualization: VizStyle::Minimal,
+            overview_style: OverviewStyle::Line,
+            graph_palette: GraphPalette::Spectrum,
+            theme: ColourTheme::Rainbow,
+            mapping: ColourMapping::Gradient,
+            y_scale_mode: YAxisScaleMode::Auto,
+            accent_theme: ColourTheme::DefaultGreen,
+            custom_accent: String::new(),
+            port_colours: DEFAULT_PORT_HEX.map(String::from),
+            pixel_pitch: 4,
+            reduced_motion: false,
+            overview_transport: true,
+            overview_history: TransportDisplay::OnChange,
+            flyout_transport: true,
+            flyout_history: TransportDisplay::OnChange,
+            icon_choice: AppIconChoice::MatrixCore,
+        }
+    }
+}
+
+/// Legacy defaults used only when deserializing omitted fields in pre-r5.6.9 `appearance.json` files
+/// so existing users (including partial v1–v4 JSON files) never have their saved look altered on upgrade.
+impl AppearanceSettings {
+    fn legacy_default() -> Self {
+        Self {
+            version: 4,
             dark: true,
             visualization: VizStyle::PixelCurrent,
             overview_style: OverviewStyle::Line,
@@ -328,12 +399,15 @@ impl Default for AppearanceSettings {
             theme: ColourTheme::DefaultGreen,
             mapping: ColourMapping::SingleColour,
             y_scale_mode: YAxisScaleMode::Auto,
+            accent_theme: ColourTheme::DefaultGreen,
             custom_accent: String::new(),
             port_colours: DEFAULT_PORT_HEX.map(String::from),
             pixel_pitch: 4,
             reduced_motion: false,
             overview_transport: true,
+            overview_history: TransportDisplay::OnChange,
             flyout_transport: true,
+            flyout_history: TransportDisplay::OnChange,
             icon_choice: AppIconChoice::MatrixCore,
         }
     }
@@ -351,7 +425,16 @@ impl AppearanceSettings {
         {
             self.mapping = self.theme.recommended_mapping();
         }
-        self.version = 2;
+        // The switches became choices: v2 -> v3 in the Overview, v3 -> v4 in the Flyout. An older version that saves the
+        // file writes its own number without the newer field, so its switch decides again.
+        let choice = |shown: bool, known: bool, saved| match (shown, known) {
+            (false, _) => TransportDisplay::Never,
+            (true, false) => TransportDisplay::OnChange,
+            (true, true) => saved,
+        };
+        self.set_overview_history(choice(self.overview_transport, self.version >= 3, self.overview_history));
+        self.set_flyout_history(choice(self.flyout_transport, self.version >= 4, self.flyout_history));
+        self.version = 4;
         if !is_valid_hex(&self.custom_accent) {
             self.custom_accent.clear();
         } else {
@@ -367,12 +450,21 @@ impl AppearanceSettings {
         self.pixel_pitch = self.pixel_pitch.clamp(3, 7);
     }
 
-    /// Select a colour theme and apply its recommended colour mapping (clearing any stale custom
-    /// accent override). Subsequent calls to change `mapping` override freely and persist.
+    /// Select a Flyout graph palette/theme and apply its recommended colour mapping while keeping
+    /// the application accent independent (`accent_theme` and `custom_accent` are preserved).
     pub fn apply_theme(&mut self, theme: ColourTheme) {
         self.theme = theme;
-        self.custom_accent.clear();
         self.mapping = theme.recommended_mapping();
+    }
+
+    pub fn set_overview_history(&mut self, display: TransportDisplay) {
+        self.overview_history = display;
+        self.overview_transport = display != TransportDisplay::Never;
+    }
+
+    pub fn set_flyout_history(&mut self, display: TransportDisplay) {
+        self.flyout_history = display;
+        self.flyout_transport = display != TransportDisplay::Never;
     }
 
     /// What the Overview section of the Appearance workspace offers. The scale is shared with the Flyout.
@@ -381,16 +473,22 @@ impl AppearanceSettings {
         self.overview_style = d.overview_style;
         self.graph_palette = d.graph_palette;
         self.y_scale_mode = d.y_scale_mode;
-        self.overview_transport = d.overview_transport;
+        self.set_overview_history(d.overview_history);
     }
 
-    /// What the Flyout section offers. As with every choice of a theme, its accent comes back with it.
+    /// What the Flyout section offers. Application accent remains independent of graph palettes.
     pub fn reset_flyout(&mut self) {
         let d = Self::default();
         self.visualization = d.visualization;
         self.apply_theme(d.theme);
         self.pixel_pitch = d.pixel_pitch;
-        self.flyout_transport = d.flyout_transport;
+        self.set_flyout_history(d.flyout_history);
+    }
+
+    /// Reset the independent application accent back to the factory default (UGREEN green).
+    pub fn reset_accent(&mut self) {
+        self.custom_accent.clear();
+        self.accent_theme = Self::default().accent_theme;
     }
 
     pub fn reset_port_colours(&mut self) {
@@ -409,7 +507,10 @@ impl AppearanceSettings {
     pub fn resolved_palette(&self, dark_override: Option<bool>) -> ResolvedPalette {
         let dark = dark_override.unwrap_or(self.dark);
         let base = theme_tokens(self.theme, dark);
-        let accent = parse_hex(&self.custom_accent).unwrap_or(base.accent);
+        let default_accent = theme_tokens(self.accent_theme, dark).accent;
+        let accent = parse_hex(&self.custom_accent)
+            .map(|c| if dark { c } else { adapt_for_light(c) })
+            .unwrap_or(default_accent);
         let mut ports = [(0u8, 0u8, 0u8); PORT_COUNT];
         for i in 0..PORT_COUNT {
             let raw = parse_hex(&self.port_colours[i])
@@ -427,6 +528,7 @@ impl AppearanceSettings {
             ink: base.ink,
             quiet: base.quiet,
             accent,
+            theme_accent: base.accent,
             stops: base.stops,
             ports,
             mapping: self.mapping,
@@ -477,7 +579,7 @@ const STOPS_RAINBOW_DARK: &[(u8, u8, u8)] = &[
 const STOPS_RAINBOW_LIGHT: &[(u8, u8, u8)] = &[
     (225, 29, 72),
     (217, 119, 6),
-    (202, 138, 4),
+    (182, 120, 0),
     (5, 150, 105),
     (2, 132, 199),
     (79, 70, 229),
@@ -647,7 +749,10 @@ pub struct ResolvedPalette {
     pub track: (u8, u8, u8),
     pub ink: (u8, u8, u8),
     pub quiet: (u8, u8, u8),
+    /// Independent application accent (UI chrome, active controls, Colour Studio slot 0).
     pub accent: (u8, u8, u8),
+    /// The selected Flyout graph theme's own single-colour trace/port ink (independent of app accent).
+    pub theme_accent: (u8, u8, u8),
     pub stops: &'static [(u8, u8, u8)],
     pub ports: [(u8, u8, u8); PORT_COUNT],
     pub mapping: ColourMapping,
@@ -677,7 +782,7 @@ impl ResolvedPalette {
         match self.mapping {
             ColourMapping::ByPort => self.ports[i],
             ColourMapping::Gradient => self.spectrum(i as f32 / (PORT_COUNT - 1) as f32),
-            ColourMapping::SingleColour => self.accent,
+            ColourMapping::SingleColour => self.theme_accent,
         }
     }
 
@@ -685,14 +790,17 @@ impl ResolvedPalette {
     pub fn live_ink(&self, inspected_port: Option<usize>) -> (u8, u8, u8) {
         match inspected_port {
             Some(p) => self.port_ink(p),
-            None => self.accent,
+            None => match self.mapping {
+                ColourMapping::SingleColour => self.theme_accent,
+                _ => self.accent,
+            },
         }
     }
 
     /// Resolve which port band owns watt level `w` in a stacked port slice.
     pub fn band_colour(&self, port_watts: &[f32; PORT_COUNT], w: f32) -> (u8, u8, u8) {
         let mut cursor = 0.0f32;
-        let mut last = self.accent;
+        let mut last = self.theme_accent;
         for (i, &pw) in port_watts.iter().enumerate() {
             if pw > 0.05 {
                 cursor += pw;
@@ -718,7 +826,7 @@ impl ResolvedPalette {
         match self.mapping {
             ColourMapping::ByPort => self.band_colour(port_watts, watts_pos),
             ColourMapping::Gradient => self.spectrum((watts_pos / 300.0).clamp(0.0, 1.0)),
-            ColourMapping::SingleColour => self.accent,
+            ColourMapping::SingleColour => self.theme_accent,
         }
     }
 
@@ -801,14 +909,34 @@ pub fn appearance_path(directory: &Path) -> PathBuf {
 }
 
 /// Load `appearance.json` from `directory`, surviving missing or corrupt JSON safely.
+///
+/// Missing file (fresh installation) gets the current factory defaults (`AppearanceSettings::default()`).
+/// Existing files preserve every saved preference and backfill any omitted fields with legacy
+/// pre-r5.6.9 defaults so existing users never experience unintended visual changes on upgrade.
 pub fn load(directory: &Path) -> AppearanceSettings {
     let path = appearance_path(directory);
     let mut cfg = match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<AppearanceSettings>(&text).unwrap_or_default(),
+        Ok(text) => parse_existing_appearance(&text),
         Err(_) => AppearanceSettings::default(),
     };
     cfg.validated();
     cfg
+}
+
+fn parse_existing_appearance(text: &str) -> AppearanceSettings {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(text) else {
+        return AppearanceSettings::default();
+    };
+    let Some(map) = val.as_object_mut() else {
+        return AppearanceSettings::default();
+    };
+    let legacy = serde_json::to_value(AppearanceSettings::legacy_default()).unwrap_or_default();
+    if let Some(legacy_map) = legacy.as_object() {
+        for (k, v) in legacy_map {
+            map.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    serde_json::from_value::<AppearanceSettings>(val).unwrap_or_else(|_| AppearanceSettings::default())
 }
 
 /// Atomically save validated `appearance.json` (`fsync` + rename).
@@ -835,18 +963,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_default_green_uniform_connectors() {
+    fn defaults_match_factory_rainbow_minimal_line_dark() {
         let cfg = AppearanceSettings::default();
-        assert_eq!(cfg.theme, ColourTheme::DefaultGreen);
-        assert_eq!(cfg.mapping, ColourMapping::SingleColour);
-        assert_eq!(cfg.visualization, VizStyle::PixelCurrent);
+        assert!(cfg.dark);
+        assert_eq!(cfg.accent_theme, ColourTheme::DefaultGreen);
+        assert_eq!(cfg.overview_style, OverviewStyle::Line);
+        assert_eq!(cfg.graph_palette, GraphPalette::Spectrum);
+        assert_eq!(cfg.visualization, VizStyle::Minimal);
+        assert_eq!(cfg.theme, ColourTheme::Rainbow);
+        assert_eq!(cfg.mapping, ColourMapping::Gradient);
         assert_eq!(cfg.y_scale_mode, YAxisScaleMode::Auto);
         assert_eq!(cfg.icon_choice, AppIconChoice::MatrixCore);
         let pal = cfg.resolved_palette(Some(true));
-        assert_eq!(pal.accent, (92, 230, 177)); // #5ce6b1
-        for i in 0..PORT_COUNT {
-            assert_eq!(pal.port_ink(i), (92, 230, 177));
-        }
+        assert_eq!(pal.accent, (92, 230, 177)); // UGREEN green accent (#5ce6b1)
+        assert_eq!(cfg.resolved_palette(Some(false)).accent, (0, 123, 91)); // Light UGREEN green (#007b5b)
+        // Overview Rainbow (Spectrum) and Flyout Rainbow share exact authoritative stops.
+        assert_eq!(GraphPalette::Spectrum.stops(true), pal.stops);
+        assert_eq!(
+            GraphPalette::Spectrum.stops(false),
+            cfg.resolved_palette(Some(false)).stops
+        );
+    }
+
+    #[test]
+    fn application_accent_stays_independent_of_graph_palettes() {
+        let mut cfg = AppearanceSettings {
+            custom_accent: "#ff8b51".into(),
+            // Changing Overview graph palette or Flyout palette must never clear or alter the accent.
+            graph_palette: GraphPalette::Jade,
+            ..Default::default()
+        };
+        cfg.apply_theme(ColourTheme::Sunset);
+        assert_eq!(cfg.custom_accent, "#ff8b51");
+        assert_eq!(cfg.accent_theme, ColourTheme::DefaultGreen);
+        assert_eq!(cfg.resolved_palette(Some(true)).accent, (255, 139, 81));
+        // Explicit accent reset restores the UGREEN green factory accent without changing graph palettes.
+        cfg.reset_accent();
+        assert!(cfg.custom_accent.is_empty());
+        assert_eq!(cfg.graph_palette, GraphPalette::Jade);
+        assert_eq!(cfg.theme, ColourTheme::Sunset);
+        assert_eq!(cfg.resolved_palette(Some(true)).accent, (92, 230, 177));
     }
 
     #[test]
@@ -873,9 +1029,12 @@ mod tests {
         let legacy = r#"{"version":1,"dark":true,"visualization":"pixel_current","theme":"rainbow","mapping":"single_colour","custom_accent":""}"#;
         fs::write(appearance_path(dir.path()), legacy).unwrap();
         let migrated = load(dir.path());
-        assert_eq!(migrated.version, 2);
+        assert_eq!(migrated.version, AppearanceSettings::default().version);
         assert_eq!(migrated.theme, ColourTheme::Rainbow);
         assert_eq!(migrated.mapping, ColourMapping::Gradient);
+        // In a v2 file the same mapping was chosen, and stays
+        fs::write(appearance_path(dir.path()), legacy.replace(r#""version":1"#, r#""version":2"#)).unwrap();
+        assert_eq!(load(dir.path()).mapping, ColourMapping::SingleColour);
     }
 
     #[test]
@@ -928,7 +1087,9 @@ mod tests {
             pixel_pitch: 6,
             reduced_motion: true,
             overview_transport: false,
+            overview_history: TransportDisplay::Never,
             flyout_transport: false,
+            flyout_history: TransportDisplay::Never,
             icon_choice: AppIconChoice::KineticArc,
             ..Default::default()
         };
@@ -941,6 +1102,7 @@ mod tests {
         want.graph_palette = d.graph_palette;
         want.y_scale_mode = d.y_scale_mode;
         want.overview_transport = d.overview_transport;
+        want.overview_history = d.overview_history;
         assert_eq!(got, want);
 
         let mut got = changed.clone();
@@ -949,9 +1111,16 @@ mod tests {
         want.visualization = d.visualization;
         want.theme = d.theme;
         want.mapping = d.mapping;
-        want.custom_accent.clear();
         want.pixel_pitch = d.pixel_pitch;
         want.flyout_transport = d.flyout_transport;
+        want.flyout_history = d.flyout_history;
+        assert_eq!(got, want, "resetting Flyout leaves application accent independent");
+
+        let mut got = changed.clone();
+        got.reset_accent();
+        let mut want = changed.clone();
+        want.accent_theme = d.accent_theme;
+        want.custom_accent.clear();
         assert_eq!(got, want);
 
         let mut got = changed.clone();

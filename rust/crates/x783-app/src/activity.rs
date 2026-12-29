@@ -222,10 +222,10 @@ mod tests {
         for i in 0..5 {
             log.push("RX AA 06 (63B)  1.0 W", f64::from(i));
         }
-        log.push("POLICY night monitoring: dark · C0:FF:EE:12:34:56", 6.0);
+        log.push("POLICY night monitoring: dark, C0:FF:EE:12:34:56", 6.0);
         let text = fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
         assert!(text.contains("(5 power readings received)"));
-        assert!(text.contains("POLICY night monitoring: dark · <mac>"));
+        assert!(text.contains("POLICY night monitoring: dark, <mac>"));
         assert_eq!(text.lines().count(), 2);
     }
 }

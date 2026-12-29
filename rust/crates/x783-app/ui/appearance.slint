@@ -3,13 +3,13 @@
 // src/state/studio.rs. What is looked at here (section, example, port) lives in `Studio` alone and
 // never reaches the Dashboard, the Flyout or the charger.
 import { ComboBox, LineEdit } from "std-widgets.slint";
-import {
+import { LeadNote,
     ColourSlotData, FieldLabel, IconOptionData, KeyTarget, MetallicSocket, NexodePortTile, PortTileData,
     ThemeOptionData, ThemePaletteData, TransportLabelData, TransportMarkData,
 } from "common.slint";
 import { FlyoutBody } from "flyout_body.slint";
 import { FlyoutHero } from "flyout_hero.slint";
-import { Card, Choices, PushButton, ScrollMark, SectionButton, SettingSwitch } from "studio_parts.slint";
+import { Card, Choices, HistoryChoices, PushButton, ScrollMark, SectionButton, SettingSwitch } from "studio_parts.slint";
 import { PortColourNotice, PowerPlot, PowerReadout } from "overview.slint";
 
 /// The Flyout as it would show the example.
@@ -24,10 +24,14 @@ export struct FlyoutPreviewData {
     unit-accent: color,
     load: string,
     free: string,
+    lead: string,
     note: string,
     connection: string,
+    connection-state: string,
     age: string,
+    age-note: string,
     message: string,
+    summary-lead: string,
     summary: string,
     ports: [PortTileData],
     strip: bool,
@@ -44,6 +48,7 @@ export struct OverviewPreviewData {
     accent: color,
     watts: string,
     has-unit: bool,
+    lead: string,
     note: string,
     average: string,
     peak: string,
@@ -51,6 +56,7 @@ export struct OverviewPreviewData {
     ticks: [string],
     times: [string],
     message: string,
+    strip-shown: bool,
     strip: image,
     strip-labels: [TransportLabelData],
     strip-marks: [TransportMarkData],
@@ -192,7 +198,8 @@ component PreviewTitle inherits HorizontalLayout {
 /// The Overview graph with its reading above and the ports below, as on the Overview page.
 component OverviewPreview inherits Rectangle {
     in property <bool> dark;
-    in property <bool> show-strip;
+    /// The setting: 0 when a change lies in the range, 1 always, 2 never
+    in property <int> history;
     in property <int> selected: -1;
     /// One line for the reading and small port tiles, below the name of the page.
     in property <bool> compact: false;
@@ -228,7 +235,7 @@ component OverviewPreview inherits Rectangle {
             height: 78px; spacing: 26px; pal: root.pal;
             number: Studio.overview.watts; has-unit: Studio.overview.has-unit;
             unit-colour: root.selected >= 0 ? Studio.overview.accent : pal.accent;
-            note: Studio.overview.note; average: Studio.overview.average; peak: Studio.overview.peak;
+            lead: Studio.overview.lead; note: Studio.overview.note; average: Studio.overview.average; peak: Studio.overview.peak;
         }
         if root.compact : HorizontalLayout {
             height: 36px; spacing: 6px;
@@ -241,13 +248,13 @@ component OverviewPreview inherits Rectangle {
                 text: "W"; font-size: 14px; color: root.selected >= 0 ? Studio.overview.accent : pal.accent;
                 vertical-alignment: center;
             }
-            Text {
-                horizontal-stretch: 1; min-width: 0px; overflow: elide; y: 3px; height: 36px;
-                text: Studio.overview.note; font-size: 11.5px; color: pal.quiet; vertical-alignment: center;
+            LeadNote {
+                horizontal-stretch: 1; min-width: 0px; y: 3px; height: 36px;
+                pal: root.pal; lead: Studio.overview.lead; note: Studio.overview.note; size: 11.5px;
             }
             Text {
                 y: 3px; height: 36px;
-                text: "Avg " + Studio.overview.average + "   Peak " + Studio.overview.peak;
+                text: "Average " + Studio.overview.average + ", peak " + Studio.overview.peak;
                 font-size: 11.5px; color: pal.quiet; vertical-alignment: center;
             }
         }
@@ -259,7 +266,7 @@ component OverviewPreview inherits Rectangle {
                 live: false;
                 pal: root.pal; trace: Studio.overview.trace;
                 ticks: Studio.overview.ticks; times: Studio.overview.times; message: Studio.overview.message;
-                show-strip: root.show-strip; strip: Studio.overview.strip;
+                show-strip: Studio.overview.strip-shown; strip-room: root.history != 2; strip: Studio.overview.strip;
                 strip-labels: Studio.overview.strip-labels; strip-marks: Studio.overview.strip-marks;
                 strip-summary: Studio.overview.strip-summary;
             }
@@ -463,14 +470,14 @@ export component AppearanceStudio inherits HorizontalLayout {
     in property <int> graph-palette;
     in property <[image]> palette-swatches;
     in property <int> y-scale-mode;
-    in property <bool> overview-transport;
+    in property <int> overview-history;
     in property <int> viz-style;
     in property <int> theme-id;
     in property <[ThemeOptionData]> theme-options;
     in property <image> theme-swatch;
     in property <int> colour-mapping;
     in property <int> pixel-pitch;
-    in property <bool> flyout-transport;
+    in property <int> flyout-history;
     in property <[ColourSlotData]> slots;
     in property <int> editing;
     in property <string> feedback;
@@ -482,12 +489,12 @@ export component AppearanceStudio inherits HorizontalLayout {
     callback set-graph-style(int);
     callback set-graph-palette(int);
     callback set-y-scale-mode(int);
-    callback toggle-overview-transport();
+    callback set-overview-history(int);
     callback set-viz-style(int);
     callback set-colour-theme(int);
     callback set-colour-mapping(int);
     callback set-pixel-pitch(int);
-    callback toggle-flyout-transport();
+    callback set-flyout-history(int);
     callback select-colour-slot(int);
     callback pick-colour-slot(int);
     callback apply-colour-hex(int, string);
@@ -573,7 +580,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                         ov-prev := OverviewPreview {
                             room: root.main-w - settings-w - 11px;
                             y: 0px; width: parent.width; height: min(parent.content-height, max(self.min-height, self.ideal));
-                            dark: root.dark; show-strip: root.overview-transport; selected: Studio.port;
+                            dark: root.dark; history: root.overview-history; selected: Studio.port;
                             chosen(i) => { Studio.port = i; }
                         }
                     }
@@ -598,7 +605,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                         Card {
                             pal: root.pal; title: "Palette"; note: "Colours the graph of All ports.";
                             Choices {
-                                pal: root.pal; label: "Palette"; names: ["Aurora", "Jade", "Sunset", "Spectrum"]; columns: 2;
+                                pal: root.pal; label: "Palette"; names: ["Aurora", "Jade", "Sunset", "Rainbow"]; columns: 2;
                                 swatches: root.palette-swatches;
                                 selected: root.graph-palette; chosen(i) => { root.set-graph-palette(i); }
                             }
@@ -616,12 +623,8 @@ export component AppearanceStudio inherits HorizontalLayout {
                             }
                         }
                         Card {
-                            pal: root.pal;
-                            SettingSwitch {
-                                pal: root.pal; dark: root.dark; text: "Transport history";
-                                detail: "Cloud and Bluetooth below the graph, and changes above it.";
-                                checked: root.overview-transport; toggled => { root.toggle-overview-transport(); }
-                            }
+                            pal: root.pal; title: "Transport history"; note: "Which connection the readings came through.";
+                            HistoryChoices { pal: root.pal; selected: root.overview-history; chosen(i) => { root.set-overview-history(i); } }
                         }
                         ResetRow {
                             pal: root.pal; text: "Reset Overview";
@@ -664,16 +667,17 @@ export component AppearanceStudio inherits HorizontalLayout {
                                 keyboard: false;
                                 dark: root.dark; pal: Studio.flyout.pal; brand-icon: root.brand-icon;
                                 selected-port: Studio.port; health: Studio.flyout.health; has-device-state: true;
-                                viz-style: root.viz-style; theme-swatch: root.theme-swatch;
+                                viz-style: root.viz-style;
                                 history-window: 1; y-scale-mode: root.y-scale-mode;
                                 viz-y-max-text: Studio.flyout.y-max; viz-peak-text: Studio.flyout.peak;
                                 hero-watts-num: Studio.flyout.watts; hero-has-unit: Studio.flyout.has-unit;
                                 hero-unit-accent: Studio.flyout.unit-accent;
                                 metric1-val: Studio.flyout.load; metric2-val: Studio.flyout.free;
-                                hero-note: Studio.flyout.note; transport-pill-text: Studio.flyout.connection;
-                                reading-age: Studio.flyout.age; graph-message: Studio.flyout.message;
-                                selected-summary-text: Studio.flyout.summary;
-                                display-summary-text: Studio.flyout.health == 2 ? "80% · Depths · Screen off" : "80% · Depths · Night off";
+                                hero-lead: Studio.flyout.lead; hero-note: Studio.flyout.note;
+                                transport-pill-text: Studio.flyout.connection; transport-pill-state: Studio.flyout.connection-state;
+                                reading-age: Studio.flyout.age; reading-note: Studio.flyout.age-note; graph-message: Studio.flyout.message;
+                                selected-summary-lead: Studio.flyout.summary-lead; selected-summary-text: Studio.flyout.summary;
+                                display-summary-text: Studio.flyout.health == 2 ? "Depths at 80%, screen off at night" : "Depths at 80%, no night mode";
                                 active-mode: 0; mode-status-text: "Preview only"; mode-write-allowed: true;
                                 ports: Studio.flyout.ports; viz-image: Studio.flyout.viz-image;
                                 transport-strip: Studio.flyout.strip; strip-x0: Studio.flyout.strip-x0;
@@ -735,18 +739,13 @@ export component AppearanceStudio inherits HorizontalLayout {
                                     selected: root.pixel-pitch - 3; chosen(i) => { root.set-pixel-pitch(i + 3); }
                                 }
                             }
-                            if !root.gauge : SettingSwitch {
-                                pal: root.pal; dark: root.dark; text: "Transport history";
-                                detail: "Cloud and Bluetooth at the lower edge of the graph.";
-                                checked: root.flyout-transport; toggled => { root.toggle-flyout-transport(); }
-                            }
                             if root.gauge : Text {
                                 text: "This style shows the present load on a fixed scale up to 300 W. It has no time axis and no transport history.";
                                 font-size: 11px; color: pal.quiet; wrap: word-wrap;
                             }
                         }
                         Card {
-                            pal: root.pal; title: "Colour theme"; note: "Also sets the colour mode that suits it, and its own accent.";
+                            pal: root.pal; title: "Colour theme"; note: "Also sets the colour mode that suits it. Keeps your application accent.";
                             Choices {
                                 pal: root.pal; label: "Colour theme"; columns: parent.width < 390px ? 2 : 3;
                                 names: [root.theme-options[0].name, root.theme-options[1].name, root.theme-options[2].name,
@@ -770,6 +769,10 @@ export component AppearanceStudio inherits HorizontalLayout {
                             }
                         }
                         if !root.gauge : Card {
+                            pal: root.pal; title: "Transport history"; note: "At the lower edge of the graph. Independent of the Overview.";
+                            HistoryChoices { pal: root.pal; selected: root.flyout-history; chosen(i) => { root.set-flyout-history(i); } }
+                        }
+                        if !root.gauge : Card {
                             pal: root.pal;
                             HorizontalLayout {
                                 spacing: 12px;
@@ -786,7 +789,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                         }
                         ResetRow {
                             pal: root.pal; text: "Reset Flyout";
-                            note: "Keeps the shared scale and the port colours.";
+                            note: "Keeps the shared scale, application accent and port colours.";
                             clicked => { root.reset-appearance(1); }
                         }
                     }
@@ -814,7 +817,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                             OverviewPreview {
                                 vertical-stretch: 1; max-height: self.ideal; room: room;
                                 compact: true; least-plot: 64px;
-                                dark: root.dark; show-strip: root.overview-transport; selected: root.editing - 1;
+                                dark: root.dark; history: root.overview-history; selected: root.editing - 1;
                                 chosen(i) => { root.select-colour-slot(i + 1); }
                             }
                             Rectangle {
@@ -828,7 +831,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                                         padding-left: 7px; padding-right: 7px;
                                         PreviewTitle {
                                             pal: Studio.flyout.pal; text: "Flyout";
-                                            detail: ["Precision", "Pixel", "Scope", "Radial", "Minimal"][root.viz-style] + " · colour mode " + ["Single colour", "Port", "Gradient"][root.colour-mapping];
+                                            detail: ["Precision", "Pixel", "Scope", "Radial", "Minimal"][root.viz-style] + ", colour mode: " + ["Single colour", "Port", "Gradient"][root.colour-mapping];
                                         }
                                     }
                                     Rectangle {
@@ -838,14 +841,15 @@ export component AppearanceStudio inherits HorizontalLayout {
                                             width: parent.width; height: parent.height;
                                             compact: true; compact-most: max(125px, room * 0.36);
                                             dark: root.dark; pal: Studio.flyout.pal; health: Studio.flyout.health;
-                                            selected-port: root.editing - 1; viz-style: root.viz-style; theme-swatch: root.theme-swatch;
+                                            selected-port: root.editing - 1; viz-style: root.viz-style;
                                             history-window: 1; y-scale-mode: root.y-scale-mode;
                                             viz-y-max-text: Studio.flyout.y-max; viz-peak-text: Studio.flyout.peak;
                                             hero-watts-num: Studio.flyout.watts; hero-has-unit: Studio.flyout.has-unit;
                                             hero-unit-accent: Studio.flyout.unit-accent;
                                             metric1-val: Studio.flyout.load; metric2-val: Studio.flyout.free;
-                                            hero-note: Studio.flyout.note; transport-pill-text: Studio.flyout.connection;
-                                            reading-age: Studio.flyout.age; graph-message: Studio.flyout.message;
+                                            hero-lead: Studio.flyout.lead; hero-note: Studio.flyout.note;
+                                transport-pill-text: Studio.flyout.connection; transport-pill-state: Studio.flyout.connection-state;
+                                            reading-age: Studio.flyout.age; reading-note: Studio.flyout.age-note; graph-message: Studio.flyout.message;
                                             viz-image: Studio.flyout.viz-image;
                                             property <length> gw: self.plot-w;
                                             property <length> gh: self.plot-h;
@@ -919,7 +923,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                                 }
                                 Text {
                                     horizontal-stretch: 1; vertical-alignment: center;
-                                    text: "Quick colours for " + ["the Flyout accent", "USB-C1", "USB-C2", "USB-C3", "USB-C4", "USB-C5", "USB-C6", "USB-A", "DC"][root.editing];
+                                    text: "Quick colours for " + ["the application accent", "USB-C1", "USB-C2", "USB-C3", "USB-C4", "USB-C5", "USB-C6", "USB-A", "DC"][root.editing];
                                     font-size: 13px; font-weight: 600; color: pal.ink;
                                 }
                             }
@@ -946,7 +950,7 @@ export component AppearanceStudio inherits HorizontalLayout {
                             }
                         }
                         Card {
-                            pal: root.pal; title: "Flyout colours";
+                            pal: root.pal; title: "Application accent & Flyout mode";
                             ColourRow {
                                 pal: root.pal; dark: root.dark; slot: root.slots[0]; title: "Accent";
                                 selected: root.editing == 0; wide: root.main-w >= 860px;

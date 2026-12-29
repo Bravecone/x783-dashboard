@@ -10,6 +10,7 @@ use slint::platform::{self, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
 use tempfile::TempDir;
 use x783_app::{FullDashboardWindow, QuickFlyoutWindow};
+use x783_app::appearance::TransportDisplay;
 use x783_app::buildinfo::{BuildKind, RuntimePaths};
 use x783_app::graphics::ChartSample;
 use x783_app::power_viz::overview::Window;
@@ -460,7 +461,7 @@ fn a_polling_change_is_recorded_and_alters_nothing_earlier() {
     assert_eq!((b.gaps(), b.changes()), (vec![], vec![]));
     assert!(b.sessions().iter().all(|s| s.2 == 0.0));
     let at = b.ctrl.telemetry.connection.events().last().unwrap().at();
-    assert!(b.told(at, 300.0).contains("every 2 s → 5 s"), "{}", b.told(at, 300.0));
+    assert!(b.told(at, 300.0).contains("From every 2 s to every 5 s"), "{}", b.told(at, 300.0));
 }
 
 #[test]
@@ -506,25 +507,221 @@ fn the_timeline_is_complete_and_its_names_never_overlap() {
 
 #[test]
 fn hiding_transport_history_is_remembered_and_removes_only_that() {
-    use x783_app::state::Surface;
     let mut b = Bench::new(Scenario::RepeatedSwitch);
     b.ctrl.sync_dashboard(&b.win);
     let pixels = |w: &FullDashboardWindow| w.get_viz_image().to_rgba8().unwrap();
     let (marked, size) = (pixels(&b.win), b.win.get_plot_h());
-    assert!(b.win.get_overview_transport(), "shown by default");
+    assert!(b.win.get_show_transport(), "changes lie in the range");
     b.ctrl.inspect_transport(&b.win, 0.5);
     assert!(!b.win.get_strip_text().is_empty());
     let shown = b.shown();
 
-    b.ctrl.toggle_transport_history(Surface::Dashboard);
+    b.ctrl.set_overview_history(TransportDisplay::Never);
     let hidden = b.shown();
-    assert!(!b.win.get_overview_transport() && b.ctrl.appearance.flyout_transport);
+    assert!(!b.win.get_show_transport() && b.ctrl.appearance.flyout_transport);
     assert_eq!(b.win.get_strip_text(), "");
     assert_ne!(pixels(&b.win).as_bytes(), marked.as_bytes(), "the marks are gone");
     assert_eq!(b.win.get_plot_h(), size, "the graph keeps its size");
     assert_eq!(hidden[..5], shown[..5], "energy, peak, coverage and average do not depend on it");
     let saved = x783_app::appearance::load(&b.ctrl.paths.settings_dir);
     assert!(!saved.overview_transport && saved.flyout_transport);
+}
+
+/// Ranges of the graph, in the order of their buttons.
+const RANGES: [f64; 4] = [60.0, 300.0, 900.0, 3600.0];
+
+impl Bench {
+    /// Whether the Overview shows its transport history over range `i`, and how many changes it marks.
+    fn seen(&mut self, i: usize) -> (bool, usize) {
+        use slint::Model;
+        self.ctrl.history_window = i as i32;
+        self.ctrl.sync_dashboard(&self.win);
+        (self.win.get_show_transport(), self.win.get_transport_marks().row_count())
+    }
+
+    fn footer(&mut self) -> (String, String) {
+        self.ctrl.sync_dashboard(&self.win);
+        (self.win.get_reading_age().into(), self.win.get_reading_note().into())
+    }
+}
+
+#[test]
+fn a_stable_connection_shows_no_history_on_either_transport() {
+    // The first connection is no change; nor is a restart, which begins with an empty log
+    for transport in [CLOUD, BLUETOOTH] {
+        let mut b = Bench::new(Scenario::MultiPort);
+        if transport == BLUETOOTH {
+            b.ctrl.select_transport(BLUETOOTH);
+            b.play(3700.0);
+        }
+        b.play(600.0);
+        for i in 0..4 {
+            assert_eq!(b.seen(i), (false, 0), "transport {transport}, range {i}");
+        }
+        let name = if transport == CLOUD { "Cloud" } else { "Bluetooth" };
+        assert_eq!(b.win.get_transport_pill_text(), name, "the header still names the transport");
+        assert_eq!(b.win.get_transport_pill_state(), "", "and nothing more while it is healthy");
+    }
+}
+
+#[test]
+fn only_a_real_change_of_transport_reveals_the_history() {
+    // Losses and reconnections over the same transport, a changed interval, attempts that failed, missing readings, a night
+    for scenario in [
+        Scenario::LinkLoss, Scenario::PollingChange, Scenario::FailedSwitch, Scenario::ConnectionLoss,
+        Scenario::IrregularPolling, Scenario::Overnight, Scenario::ExtendedHistory, Scenario::PlugUnplug,
+    ] {
+        let mut b = Bench::new(scenario);
+        for _ in 0..8 {
+            b.play(97.0);
+            for i in 0..4 {
+                assert_eq!(b.seen(i), (false, 0), "{scenario:?}, range {i}");
+            }
+        }
+        assert_eq!(b.boundaries(), [], "{scenario:?}");
+        // They are still told apart where the history is always shown
+        b.ctrl.set_overview_history(TransportDisplay::Always);
+        assert_eq!(b.seen(1), (true, 0), "{scenario:?}");
+    }
+}
+
+#[test]
+fn a_change_is_shown_exactly_while_it_lies_in_the_range() {
+    for (first, second) in [(BLUETOOTH, None), (BLUETOOTH, Some(CLOUD))] {
+        let mut b = Bench::new(Scenario::MultiPort);
+        b.play(120.0);
+        b.ctrl.select_transport(first);
+        assert_eq!(b.seen(1), (false, 0), "asked for, not made");
+        if let Some(back) = second {
+            // Cloud to Bluetooth and back again: the recovery is a change like the first one
+            b.play(3700.0);
+            assert_eq!(b.seen(3), (false, 0));
+            b.ctrl.select_transport(back);
+        }
+        while b.ctrl.telemetry.connection.pending().is_some() {
+            b.play(1.0);
+        }
+        let done = b.ctrl.telemetry.connection.last_change().unwrap().completed.unwrap();
+        let mut left = [false; 4];
+        while !left[3] {
+            let age = b.ctrl.now() - done;
+            for (i, range) in RANGES.into_iter().enumerate() {
+                let inside = age <= range;
+                assert_eq!(b.seen(i), (inside, usize::from(inside)), "range {i}, {age} s after the change");
+                // A wider range brings the same change back, a narrower one hides it again
+                left[i] = !inside;
+            }
+            b.play(if left[2] { 211.0 } else { 7.0 });
+        }
+        assert!(b.ctrl.telemetry.connection.last_change().is_some(), "Devices and Diagnostics still know it");
+        assert!(b.win.get_last_change_text().contains(" → "));
+        assert!(b.ctrl.diagnostics_text().contains(if second.is_some() { "Bluetooth → Cloud at" } else { "Cloud → Bluetooth at" }));
+    }
+}
+
+#[test]
+fn several_changes_are_all_marked_and_leave_one_by_one() {
+    let mut b = Bench::new(Scenario::MultiPort);
+    b.play(60.0);
+    for transport in [BLUETOOTH, CLOUD, BLUETOOTH] {
+        b.ctrl.select_transport(transport);
+        b.play(80.0);
+    }
+    assert_eq!(b.changes().iter().filter(|c| c.completed.is_some()).count(), 3);
+    assert_eq!(b.seen(1), (true, 3));
+    let mut counts = vec![3];
+    while b.seen(1).0 {
+        b.play(5.0);
+        let n = b.seen(1).1;
+        if counts.last() != Some(&n) {
+            counts.push(n);
+        }
+    }
+    assert_eq!(counts, [3, 2, 1, 0]);
+    assert_eq!(b.seen(2), (true, 3), "the longer range still holds them");
+}
+
+#[test]
+fn the_choice_changes_only_what_is_drawn_and_never_moves_the_graph() {
+    let mut b = Bench::new(Scenario::MultiPort);
+    b.play(60.0);
+    b.ctrl.select_transport(BLUETOOTH);
+    b.play(100.0);
+    b.ctrl.history_window = 1;
+    let mut seen = Vec::new();
+    for display in TransportDisplay::ALL {
+        b.ctrl.set_overview_history(display);
+        let values = b.shown()[..5].to_vec();
+        seen.push((values, b.win.get_plot_w(), b.win.get_plot_h(), b.meaning(0.0, f64::MAX), b.sessions()));
+        assert_eq!(b.win.get_show_transport(), display != TransportDisplay::Never);
+        assert_eq!(x783_app::appearance::load(&b.ctrl.paths.settings_dir).overview_history, display, "saved at once");
+    }
+    assert!(seen.windows(2).all(|p| p[0] == p[1]));
+
+    // Appearing and disappearing moves nothing below the strip. Without its place, as with "Never", the times would move
+    b.win.show().unwrap();
+    b.sw.set_size(PhysicalSize::new(1060, 700));
+    let picture = |b: &mut Bench, display| {
+        b.ctrl.set_overview_history(display);
+        b.ctrl.sync_dashboard(&b.win);
+        let mut px = vec![Rgb8Pixel::new(0, 0, 0); 1060 * 700];
+        platform::update_timers_and_animations();
+        b.sw.request_redraw();
+        b.sw.draw_if_needed(|r| {
+            r.render(&mut px, 1060);
+        });
+        px
+    };
+    let shown = picture(&mut b, TransportDisplay::OnChange);
+    assert!(b.win.get_show_transport());
+    b.ctrl.telemetry.connection = x783_core::connection_log::ConnectionLog::new(TransportKind::Bluetooth);
+    let hidden = picture(&mut b, TransportDisplay::OnChange);
+    assert!(!b.win.get_show_transport());
+    let never = picture(&mut b, TransportDisplay::Never);
+    let lowest = |other: &[Rgb8Pixel]| {
+        (0..700).rev().find(|y| (90..640).any(|x| shown[y * 1060 + x] != other[y * 1060 + x])).unwrap()
+    };
+    assert!(lowest(&never) >= lowest(&hidden) + 8, "{} and {}", lowest(&never), lowest(&hidden));
+}
+
+#[test]
+fn what_still_goes_on_is_named_whatever_the_graph_shows() {
+    for display in TransportDisplay::ALL {
+        let mut b = Bench::new(Scenario::MultiPort);
+        b.ctrl.set_overview_history(display);
+        b.play(120.0);
+        let (state, note) = b.footer();
+        assert!(state.starts_with("Updated ") && state.ends_with("s ago") && note.starts_with(" (every ~"), "{state} / {note}");
+
+        // A change that does not succeed
+        let mut f = Bench::new(Scenario::FailedSwitch);
+        f.ctrl.set_overview_history(display);
+        f.play(250.0);
+        let (state, note) = f.footer();
+        assert_eq!(state, "Switching to Bluetooth");
+        assert!(note.starts_with(" since "), "{note}");
+
+        // A connection that does not come back, long after its loss left the graph
+        let _ = b.ctrl.toggle_connect();
+        b.play(3900.0);
+        assert_eq!(b.seen(3), (display == TransportDisplay::Always, 0));
+        let (state, note) = b.footer();
+        assert_eq!(state, "Disconnected");
+        assert!(note.starts_with(" since "), "{note}");
+        assert!(b.ctrl.diagnostics_text().contains("Disconnected since "));
+        assert_eq!(b.win.get_transport_pill_state(), "disconnected");
+    }
+    let mut b = Bench::new(Scenario::LinkLoss);
+    while b.ctrl.telemetry.connection.ongoing_loss().is_none() {
+        b.play(1.0);
+    }
+    assert_eq!(b.footer().0, "Bluetooth connection lost");
+    assert!(!b.win.get_show_transport());
+    while b.ctrl.telemetry.connection.ongoing_loss().is_some() {
+        b.play(1.0);
+    }
+    b.play(4.0);
+    assert!(b.footer().0.starts_with("Updated "));
 }
 
 #[test]
@@ -673,7 +870,146 @@ fn the_flyout_strip_explains_itself_within_the_graph() {
     ctrl.borrow_mut().sync_flyout(&fly);
     assert!(!fly.get_transport_strip());
     ctrl.borrow_mut().set_viz_style(2);
-    ctrl.borrow_mut().toggle_transport_history(x783_app::state::Surface::Flyout);
+    ctrl.borrow_mut().set_flyout_history(TransportDisplay::Never);
     ctrl.borrow_mut().sync_flyout(&fly);
     assert!(!fly.get_transport_strip());
+}
+
+/// The graph of the Flyout and whether its strip is shown, over range `i`.
+fn flyout(b: &mut Bench, fly: &QuickFlyoutWindow, i: usize) -> (bool, Vec<u8>) {
+    b.ctrl.history_window = i as i32;
+    b.ctrl.sync_flyout(fly);
+    (fly.get_transport_strip(), fly.get_viz_image().to_rgba8().unwrap().as_bytes().to_vec())
+}
+
+#[test]
+fn the_flyout_follows_the_same_rule_with_a_choice_of_its_own() {
+    for style in [1, 2, 4] {
+        let mut b = Bench::new(Scenario::MultiPort);
+        let fly = QuickFlyoutWindow::new().unwrap();
+        b.ctrl.flyout_open = true;
+        b.ctrl.set_viz_style(style);
+        b.play(120.0);
+        for i in 0..4 {
+            assert!(!flyout(&mut b, &fly, i).0, "a stable connection, style {style}, range {i}");
+        }
+        b.ctrl.select_transport(BLUETOOTH);
+        assert!(!flyout(&mut b, &fly, 1).0, "asked for, not made");
+        while b.ctrl.telemetry.connection.pending().is_some() {
+            b.play(1.0);
+        }
+        let done = b.ctrl.telemetry.connection.last_change().unwrap().completed.unwrap();
+        for step in [0.0, 40.0, 30.0, 300.0, 700.0, 2700.0] {
+            b.play(step);
+            let age = b.ctrl.now() - done;
+            for (i, range) in RANGES.into_iter().enumerate() {
+                assert_eq!(flyout(&mut b, &fly, i).0, age <= range, "style {style}, range {i}, {age} s after the change");
+                // Without a choice of its own the Overview would differ here
+                assert_eq!(b.seen(i).0, age <= range);
+            }
+        }
+
+        // Each has its own choice, saved at once
+        for overview in TransportDisplay::ALL {
+            for own in TransportDisplay::ALL {
+                b.ctrl.set_overview_history(overview);
+                b.ctrl.set_flyout_history(own);
+                assert_eq!(flyout(&mut b, &fly, 1).0, own == TransportDisplay::Always, "{own:?} beside {overview:?}");
+                assert_eq!(b.seen(1).0, overview == TransportDisplay::Always, "{overview:?} beside {own:?}");
+                let saved = x783_app::appearance::load(&b.ctrl.paths.settings_dir);
+                assert_eq!((saved.overview_history, saved.flyout_history), (overview, own));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_history_of_the_flyout_moves_nothing_and_covers_no_reading() {
+    for style in [1, 2, 4] {
+        let mut b = Bench::new(Scenario::SwitchWithGaps);
+        let fly = QuickFlyoutWindow::new().unwrap();
+        b.ctrl.flyout_open = true;
+        b.ctrl.set_viz_style(style);
+        b.play(100.0);
+        let mut seen = Vec::new();
+        for own in [TransportDisplay::Always, TransportDisplay::OnChange, TransportDisplay::Never] {
+            b.ctrl.set_flyout_history(own);
+            let (shown, px) = flyout(&mut b, &fly, 1);
+            assert_eq!(shown, own != TransportDisplay::Never);
+            seen.push((px, fly.get_plot_w(), fly.get_plot_h(), b.meaning(0.0, f64::MAX), b.sessions()));
+        }
+        assert!(seen[0] == seen[1], "style {style}");
+        let (with, without) = (&seen[0], &seen[2]);
+        assert!((with.1, with.2, &with.3, &with.4) == (without.1, without.2, &without.3, &without.4), "style {style}");
+        // Above the plot nothing differs, and in it only the narrow marks of the changes
+        let image = fly.get_viz_image().size();
+        let (w, h) = (image.width as usize, image.height as usize);
+        let scale = h as f32 / fly.get_plot_h();
+        let differs = |x: usize, y: usize| with.0[(y * w + x) * 4..][..4] != without.0[(y * w + x) * 4..][..4];
+        let (top, bottom) = ((19.0 * scale) as usize, h - (10.0 * scale) as usize);
+        assert!(!(0..top).any(|y| (0..w).any(|x| differs(x, y))), "style {style}");
+        let columns = (0..w).filter(|&x| (top..bottom).any(|y| differs(x, y))).count();
+        assert!(columns as f32 <= 6.0 * scale, "style {style}: {columns} columns differ in the plot");
+        assert!((bottom..h).any(|y| (0..w).any(|x| differs(x, y))), "style {style}: the strip");
+    }
+}
+
+/// Inspect the lower part of a graph for planned-pause indigo, neutral-slate missing-telemetry
+/// dashes, and forbidden legacy amber/brown shading.
+fn dashes(px: &[u8], w: usize) -> (usize, usize, usize) {
+    let (mut pause, mut missing_slate, mut legacy_amber) = (0, 0, 0);
+    let rows = px.len() / 4 / w;
+    for p in px[rows * 4 / 5 * w * 4..].as_chunks::<4>().0 {
+        // As seen on the dark card: a colour that is nearly transparent marks nothing.
+        let seen = |i: usize, card: i32| (i32::from(p[i]) * i32::from(p[3]) + card * (255 - i32::from(p[3]))) / 255;
+        let (r, g, b) = (seen(0, 22), seen(1, 26), seen(2, 33));
+        let is_pause = b > r + 45 && b > g + 40 && r > 60;
+        let is_amber = r > b + 40 && r > g + 25;
+        // Neutral cool-slate dashed baseline / pixel-matrix missing base cell (clearly brighter than
+        // unlit track/grid rules, low chroma, neither indigo pause nor amber warning nor green trace).
+        let is_slate = !is_pause
+            && !is_amber
+            && r >= 72
+            && g >= 80
+            && b >= 90
+            && b >= r
+            && (b - r) <= 35
+            && (g - r).abs() <= 20
+            && (b - g).abs() <= 25;
+        pause += usize::from(is_pause);
+        missing_slate += usize::from(is_slate);
+        legacy_amber += usize::from(is_amber);
+    }
+    (pause, missing_slate, legacy_amber)
+}
+
+#[test]
+fn a_pause_and_missing_readings_differ_whatever_the_history_shows() {
+    for display in TransportDisplay::ALL {
+        for style in [1, 2, 4] {
+            let seen = |scenario: Scenario, seconds: f64| {
+                let mut b = Bench::new(scenario);
+                let fly = QuickFlyoutWindow::new().unwrap();
+                b.ctrl.flyout_open = true;
+                // Use a green trace so the whole-bottom-row classifier only counts gap markings
+                // (Rainbow PixelCurrent draws live orange/violet LED cells right down to the baseline).
+                b.ctrl.set_colour_theme(0);
+                b.ctrl.set_viz_style(style);
+                b.ctrl.set_flyout_history(display);
+                b.ctrl.set_overview_history(display);
+                b.play(seconds);
+                let _ = b.seen(1);
+                let over = b.win.get_viz_image();
+                let own = flyout(&mut b, &fly, 1).1;
+                let size = |i: slint::Image| i.size().width as usize;
+                (dashes(over.to_rgba8().unwrap().as_bytes(), size(over)), dashes(&own, size(fly.get_viz_image())))
+            };
+            let (over, own) = seen(Scenario::Overnight, 900.0);
+            assert!(over.0 > 60 && own.0 > 60, "{display:?}, style {style}: a night pause {over:?} {own:?}");
+            assert!(over.2 == 0 && own.2 == 0, "{display:?}, style {style}: no amber in night pause {over:?} {own:?}");
+            let (over, own) = seen(Scenario::ConnectionLoss, 240.0);
+            assert!(over.1 > 40 && own.1 > 40 && own.0 == 0, "{display:?}, style {style}: neutral slate missing {over:?} {own:?}");
+            assert!(over.2 == 0 && own.2 == 0, "{display:?}, style {style}: no legacy amber/brown in historical outage {over:?} {own:?}");
+        }
+    }
 }

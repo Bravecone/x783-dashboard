@@ -105,6 +105,9 @@ function New-ReviewImages([string]$RunDir, [object[]]$Captures) {
     $sheets = Join-Path $RunDir 'contact-sheets'
     $null = New-Item -ItemType Directory -Force $sheets
     Get-ChildItem $sheets -Filter '*.png' | Remove-Item
+    # Looked up once: several threads asking at the same moment can get an empty list
+    $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -EQ 'image/jpeg'
+    if (-not $jpeg) { throw 'Windows reports no JPEG encoder.' }
     $Captures | Where-Object ok | Group-Object workspace | ForEach-Object -ThrottleLimit 4 -Parallel {
         $ErrorActionPreference = 'Stop'
         $items = @($_.Group); $name = $_.Name
@@ -120,7 +123,7 @@ function New-ReviewImages([string]$RunDir, [object[]]$Captures) {
         $big = [Drawing.Font]::new('Segoe UI', 24, 'Bold', 'Pixel')
         $quiet = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(90, 98, 110))
         $line = [Drawing.StringFormat]::new([Drawing.StringFormatFlags]::NoWrap); $line.Trimming = 'EllipsisCharacter'
-        $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -EQ 'image/jpeg'
+        $jpeg = $using:jpeg
         $quality = [Drawing.Imaging.EncoderParameters]::new(1)
         $quality.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, [long]82)
         $pages = [math]::Ceiling($items.Count / $perSheet)

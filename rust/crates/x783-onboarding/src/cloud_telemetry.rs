@@ -76,6 +76,22 @@ impl fmt::Debug for GatewayCredentials {
 }
 
 impl GatewayCredentials {
+    /// Of a session that was opened just now and not stored: `gateway` is the exported session alone. The stored form
+    /// has a version, which `from_state` insists on; leaving it out made every registration of r5.5.0 and r5.6.0 stop
+    /// before it began.
+    pub fn from_new_session(
+        gateway: Map<String, Value>,
+        region: &str,
+        now: f64,
+    ) -> Result<Self, OnboardingError> {
+        let state = Map::from_iter([
+            ("version".to_string(), Value::from(1)),
+            ("region".to_string(), Value::from(region)),
+            ("gateway".to_string(), Value::Object(gateway)),
+        ]);
+        Self::from_state(&state, region, now)
+    }
+
     pub fn from_state(
         state: &Map<String, Value>,
         expected_region: &str,

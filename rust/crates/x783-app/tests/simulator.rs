@@ -250,3 +250,16 @@ fn connecting_without_an_account_or_charger_points_to_the_devices_page() {
         assert!(!ctrl.account_feedback.is_empty(), "the page says what to do");
     }
 }
+
+#[test]
+fn simulated_readings_are_never_recorded() {
+    let tmp = TempDir::new().unwrap();
+    let mut ctrl = AppController::new(paths(&tmp), Some(true));
+    ctrl.start_simulation(Scenario::MultiPort, 1.0).unwrap();
+    ctrl.settings.csv_dir = tmp.path().join("csv-real").to_string_lossy().into_owned();
+    ctrl.toggle_pref("csv");
+    assert!(!ctrl.settings.csv_enabled && ctrl.simulation_notice.contains("never written"));
+    let to = ctrl.now() + 60.0;
+    ctrl.advance_simulation_to(to);
+    assert!(!tmp.path().join("csv-real").exists());
+}

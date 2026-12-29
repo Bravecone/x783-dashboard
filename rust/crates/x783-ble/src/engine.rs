@@ -664,14 +664,23 @@ impl TransportBackend for BleEngine {
                 .supervisor_task
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some(ref handle) = *task_guard {
-                if !handle.is_finished() {
+            // A connection that is still closing takes no new request: the next one waits until it is gone
+            let mut closing = None;
+            if let Some(handle) = task_guard.take_if(|h| !h.is_finished()) {
+                let cancelled = self
+                    .supervisor_cancel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(CancellationToken::is_cancelled);
+                if !cancelled {
+                    *task_guard = Some(handle);
                     let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                     s.want_connected = true;
                     s.stopping = false;
                     return;
                 }
-                task_guard.take();
+                closing = Some(handle);
             }
 
             {
@@ -696,6 +705,12 @@ impl TransportBackend for BleEngine {
             let reset_done = self.reset_done.clone();
 
             let handle = self.rt.spawn(async move {
+                if let Some(old) = closing {
+                    let _ = old.await;
+                    let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    s.link_closed = None;
+                    s.link_released = None;
+                }
                 supervisor_loop(radio, timing, shared, ev_tx, wake_poll, reset_done, cancel).await;
             });
             *task_guard = Some(handle);
@@ -1288,7 +1303,7 @@ async fn run_single_session(
         shared,
         ev_tx,
         ConnState::Connected,
-        format!("waiting for the first charger reading · MTU {mtu}"),
+        format!("waiting for the first charger reading (MTU {mtu})"),
     );
 
     // Stage 3: Poll & Write Loop

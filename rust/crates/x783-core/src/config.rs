@@ -948,18 +948,53 @@ fn migrate_v1(mut data: Map<String, Value>, path: &Path) -> Map<String, Value> {
 
 /// Load `settings.json` from `directory`, migrating v1 -> v2 with backup and surviving any hostile JSON.
 pub fn load(directory: &Path) -> Settings {
+    load_checked(directory).0
+}
+
+/// What became of the settings file at the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadState {
+    /// Read, or there is none yet.
+    Fine,
+    /// Damaged. A copy was kept, and the factory settings are used.
+    Reset,
+    /// Could not be read or could not be copied. The file must not be overwritten: it may be all that is left.
+    Untouched,
+}
+
+/// A copy of damaged settings lies in the folder, from this start or an earlier one.
+pub fn unreadable_copy_exists(directory: &Path) -> bool {
+    fs::read_dir(directory).is_ok_and(|d| {
+        d.flatten().any(|f| f.file_name().to_string_lossy().starts_with("settings.unreadable-"))
+    })
+}
+
+/// [`load`], and whether the settings in the file were used.
+pub fn load_checked(directory: &Path) -> (Settings, LoadState) {
     let path = settings_path(directory);
-    let raw = match fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<Value>(&text) {
+    // A backup or a virus scanner holds a file only for a moment
+    let mut read = fs::read(&path);
+    for _ in 0..8 {
+        match &read {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                read = fs::read(&path);
+            }
+            _ => break,
+        }
+    }
+    let mut state = LoadState::Fine;
+    let raw = match read {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
             Ok(Value::Object(map)) => Some(map),
             _ => {
-                backup_file(&path, "unreadable");
+                state = if backup_file(&path, "unreadable").is_some() { LoadState::Reset } else { LoadState::Untouched };
                 None
             }
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(_) => {
-            backup_file(&path, "unreadable");
+            state = LoadState::Untouched;
             None
         }
     };
@@ -967,7 +1002,7 @@ pub fn load(directory: &Path) -> Settings {
     let Some(mut map) = raw else {
         let mut s = Settings::default();
         s.validated();
-        return s;
+        return (s, state);
     };
 
     let mut migrated = false;
@@ -991,7 +1026,7 @@ pub fn load(directory: &Path) -> Settings {
     if migrated {
         let _ = save(&s, directory);
     }
-    s
+    (s, state)
 }
 
 /// Atomically save a validated copy of `settings` (`fsync` + rename). Does not mutate caller's `s`.

@@ -42,7 +42,7 @@ use crate::account_session::AccountSessionManager;
 use crate::devices::{AccountChargerEntry, MatchKind, account_chargers, match_charger};
 use crate::diag::CloudDiagnostics;
 use crate::error::CloudError;
-use crate::gateway::{
+use crate::gateway::{QueryReply, 
     GATEWAY_NOT_LINKED, GatewayClient, GatewaySessionState, SessionOrder, session_order,
 };
 use crate::http::{HttpTransport, RequestStats, TimedTransport};
@@ -345,6 +345,8 @@ struct SharedState {
     closing: bool,
     auth_generation: u64,
     session: Option<StoredCloudSession>,
+    /// The file does not hold the present session.
+    session_unsaved: bool,
     gateway: Option<Arc<GatewayClient>>,
     pending_write: Option<PendingWrite>,
     in_flight_write: Option<String>,
@@ -437,6 +439,7 @@ impl CloudEngine {
             closing: false,
             auth_generation: 1,
             session: loaded,
+            session_unsaved: false,
             gateway,
             pending_write: None,
             in_flight_write: None,
@@ -510,13 +513,13 @@ impl CloudEngine {
     pub fn set_paused_for_upload(&self, paused: bool) {
         let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         g.paused_for_upload = paused;
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     pub fn set_management_active(&self, active: bool) {
         let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         g.management_active = active;
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     pub fn stored_session(&self) -> Option<StoredCloudSession> {
@@ -590,13 +593,13 @@ impl CloudEngine {
         if let Some(old) = old_gw {
             old.sign_out_local();
         }
-        let _ = CloudSessionStore::save(&self.folder, &stored.to_json_map());
+        self.note_saved(matches!(CloudSessionStore::save(&self.folder, &stored.to_json_map()), Ok(true)));
         self.attach_current_gateway();
         let _ = self.events_tx.send(CloudEvent::SessionChanged {
             has_session: true,
             account_tag: stored.account,
         });
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
         Ok(())
     }
 
@@ -631,7 +634,7 @@ impl CloudEngine {
                 old.sign_out_local();
             }
             if let Some(map) = persist_map {
-                let _ = CloudSessionStore::save(&self.folder, &map);
+                self.note_saved(matches!(CloudSessionStore::save(&self.folder, &map), Ok(true)));
             }
             self.attach_current_gateway();
         } else {
@@ -647,10 +650,28 @@ impl CloudEngine {
             let Some(ref mut sess) = g.session else {
                 return;
             };
-            sess.chargers = chargers;
+            sess.chargers = chargers.into_iter().filter(AccountChargerEntry::is_finished).collect();
             sess.to_json_map()
         };
-        let _ = CloudSessionStore::save(&self.folder, &map);
+        self.note_saved(matches!(CloudSessionStore::save(&self.folder, &map), Ok(true)));
+    }
+
+    fn note_saved(&self, saved: bool) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).session_unsaved = !saved;
+    }
+
+    /// The Cloud session works, but the next start will not find it.
+    pub fn session_unsaved(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).session_unsaved
+    }
+
+    /// Try again to save it. Under the lock, so that a renewal at the same moment is written after this one.
+    pub fn retry_saving_session(&self) {
+        let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if g.session_unsaved {
+            let map = g.session.as_ref().map(StoredCloudSession::to_json_map);
+            g.session_unsaved = map.is_some_and(|m| !matches!(CloudSessionStore::save(&self.folder, &m), Ok(true)));
+        }
     }
 
     /// Sign out of the Cloud monitoring gateway and delete `cloud-session.bin`.
@@ -673,11 +694,11 @@ impl CloudEngine {
             has_session: false,
             account_tag: String::new(),
         });
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     pub fn wake(&self) {
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     /// Queries and writes sent to the charger in this session, and when the last one went out.
@@ -770,7 +791,7 @@ impl CloudEngine {
                 detail: reason.into(),
             });
         } else {
-            self.wake_notify.notify_waiters();
+            self.wake_notify.notify_one();
         }
     }
 
@@ -942,7 +963,7 @@ impl TransportBackend for CloudEngine {
         g.quiet_burst = false;
         g.quiet_next_burst_in = (mode == Some(QuietMode::Sample)).then_some(clamped);
         drop(g);
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     fn quiet_status(&self) -> QuietStatus {
@@ -967,7 +988,7 @@ impl TransportBackend for CloudEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .state_read_requested = true;
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     fn request_mode_change(&mut self, code: u8, priority_mask: Option<u8>) {
@@ -1022,7 +1043,7 @@ impl TransportBackend for CloudEngine {
         }
         g.manual_clock_requested = true;
         drop(g);
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
         Ok(())
     }
 
@@ -1104,12 +1125,21 @@ struct WorkerCtx {
 impl WorkerCtx {
     fn emit_state(&self, state: ConnState, detail: impl Into<String>) {
         let detail = detail.into();
-        {
+        let clock_dropped = {
             let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             g.conn_state = state;
-            if state != ConnState::Connected {
-                g.manual_clock_requested = false;
-            }
+            state != ConnState::Connected && std::mem::take(&mut g.manual_clock_requested)
+        };
+        if clock_dropped {
+            let _ = self.events.send(CloudEvent::ClockInit(ClockAttemptRecord {
+                reason: REASON_MANUAL.into(),
+                status: CLOCK_FAILED.into(),
+                detail: "not sent: the connection was interrupted".into(),
+                at: now_epoch_s(),
+                offset: None,
+                sent: String::new(),
+                transport: "cloud".into(),
+            }));
         }
         // Nothing waits for the next connection: by then it may no longer be wanted
         if state != ConnState::Connected {
@@ -1315,7 +1345,8 @@ impl WorkerCtx {
                     };
                     if installed {
                         failed_gw.sign_out_local();
-                        let _ = CloudSessionStore::save(&self.folder, &stored.to_json_map());
+                        let saved = matches!(CloudSessionStore::save(&self.folder, &stored.to_json_map()), Ok(true));
+                        self.shared.lock().unwrap_or_else(|e| e.into_inner()).session_unsaved = !saved;
                         self.fail_pending_write(
                             WriteOutcomeStage::Failed,
                             "not sent: the UGREEN Cloud session was renewed; try again",
@@ -1504,7 +1535,9 @@ async fn run_cloud_loop(ctx: WorkerCtx) {
         }
 
         // 1. Gateway status check (always runs every 60 s, even in Stay Dark, to maintain gateway auth!)
+        let reported = ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).conn_state == ConnState::Connected;
         let need_status = !online
+            || !reported
             || last_status_check.elapsed().as_secs_f64() >= ctx.timing.status_every_s
             || misses >= MISSES_BEFORE_CHECK;
 
@@ -1546,17 +1579,18 @@ async fn run_cloud_loop(ctx: WorkerCtx) {
                         continue;
                     } else {
                         ctx.mark_accepted(true);
-                        let became_online = !online;
                         online = true;
-                        if became_online {
+                        // Also after an error or a renewed session: the charger was online all the time, but
+                        // the state said otherwise, and every change would be refused
+                        if !reported {
+                            last_state_check = Instant::now() - Duration::from_secs(3600);
                             if was_offline {
                                 was_offline = false;
                                 clock_init.reset(REASON_ONLINE);
-                                last_state_check = Instant::now() - Duration::from_secs(3600);
                                 if let Some(line) = diag.note_online(now_epoch_s()) {
                                     ctx.emit_diag(line);
                                 }
-                            } else {
+                            } else if !clock_init.settled() {
                                 clock_init.reset(REASON_CONNECTED);
                             }
                             if night_hint && quiet_mode.is_none() {
@@ -1591,6 +1625,14 @@ async fn run_cloud_loop(ctx: WorkerCtx) {
             break;
         }
 
+        // What was asked for before this point is looked at now. A request from here on ends the next wait, also when it
+        // comes while the engine is talking
+        tokio::select! {
+            biased;
+            () = ctx.wake.notified() => {}
+            () = std::future::ready(()) => {}
+        }
+
         // 2. Explicit user write (runs even in Stay Dark; never retried)
         let pending_write = ctx
             .shared
@@ -1607,7 +1649,7 @@ async fn run_cloud_loop(ctx: WorkerCtx) {
                     .unwrap_or_else(|e| e.into_inner())
                     .in_flight_write = Some(kind.clone());
             }
-            let res = apply_write_steps(&ctx, &gw, &iot_id, &target_addr, write).await;
+            let res = apply_write(&ctx, &gw, &iot_id, &target_addr, write).await;
             {
                 ctx.shared
                     .lock()
@@ -1741,13 +1783,13 @@ async fn run_cloud_loop(ctx: WorkerCtx) {
                                 let _ = ctx.events.send(CloudEvent::DeviceState(st));
                             }
                             let _ = ctx.events.send(CloudEvent::FrameLog(format!(
-                                "RX AA 01 ({}B) · one read to confirm Screen off",
+                                "RX AA 01 ({}B), one read to confirm Screen off",
                                 reply.frame.data.len()
                             )));
                         }
                         Ok(None) => {
                             let _ = ctx.events.send(CloudEvent::FrameLog(
-                                "TX AA 01 · one read to confirm Screen off, no reply".into(),
+                                "TX AA 01, one read to confirm Screen off, no reply".into(),
                             ));
                         }
                         Err(err) => {
@@ -1971,7 +2013,7 @@ async fn run_cloud_loop(ctx: WorkerCtx) {
     }
 
     ctx.fail_pending_write(
-        WriteOutcomeStage::Unknown,
+        WriteOutcomeStage::Failed,
         "not sent: cloud monitoring stopped",
     );
     let cur_state = ctx.shared.lock().unwrap_or_else(|e| e.into_inner()).conn_state;
@@ -2118,7 +2160,10 @@ async fn handle_loop_error(
     }
 }
 
-async fn apply_write_steps(
+/// Sends one change and reports exactly one final result, whatever happens on the way. An error before the command
+/// left is *not sent*; after it, *not confirmed*, and nothing is sent again. The error itself goes to the caller,
+/// which decides about the connection.
+async fn apply_write(
     ctx: &WorkerCtx,
     gw: &Arc<GatewayClient>,
     iot_id: &str,
@@ -2126,23 +2171,46 @@ async fn apply_write_steps(
     write: PendingWrite,
 ) -> Result<(), CloudError> {
     let kind = write.kind().to_string();
+    let mut sent = false;
+    let (stage, detail, res) = match apply_write_steps(ctx, gw, iot_id, run_addr, write, &mut sent).await {
+        Ok((stage, detail)) => (stage, detail, Ok(())),
+        // Refused on this computer, by the rules for commands: the connection is not concerned
+        Err(CloudError::Permission(why)) => (WriteOutcomeStage::Failed, format!("not sent: {why}"), Ok(())),
+        Err(err) if sent => (WriteOutcomeStage::Unknown, format!("not confirmed: {}", err.reason()), Err(err)),
+        Err(err) => (WriteOutcomeStage::Failed, format!("not sent: {}", err.reason()), Err(err)),
+    };
+    if let Err(err) = &res {
+        ctx.emit_diag(format!("cloud-diag: {kind} change ended with an error ({})", err.technical()));
+    }
+    let _ = ctx.events.send(CloudEvent::WriteOutcome { kind, stage, detail });
+    res
+}
+
+/// The settings of the charger before or after a change. It now and then leaves a query without an answer, most often
+/// while changes are made, so it is asked once more: a question changes nothing. The command is never repeated.
+async fn state_around_change(gw: &Arc<GatewayClient>, iot_id: &str) -> Result<Option<QueryReply>, CloudError> {
+    match gw.query(iot_id, 0x01, 3).await? {
+        Some(reply) => Ok(Some(reply)),
+        None => gw.query(iot_id, 0x01, 3).await,
+    }
+}
+
+async fn apply_write_steps(
+    ctx: &WorkerCtx,
+    gw: &Arc<GatewayClient>,
+    iot_id: &str,
+    run_addr: &str,
+    write: PendingWrite,
+    sent: &mut bool,
+) -> Result<(WriteOutcomeStage, String), CloudError> {
+    let kind = write.kind().to_string();
     if !write.target_addr().is_empty() && !run_addr.is_empty() && write.target_addr() != run_addr {
-        let _ = ctx.events.send(CloudEvent::WriteOutcome {
-            kind,
-            stage: WriteOutcomeStage::Failed,
-            detail: "not sent: active charger changed".into(),
-        });
-        return Ok(());
+        return Ok((WriteOutcomeStage::Failed, "not sent: active charger changed".into()));
     }
 
     // 1. Fresh AA 01 baseline read
-    let Some(base_reply) = gw.query(iot_id, 0x01, 3).await? else {
-        let _ = ctx.events.send(CloudEvent::WriteOutcome {
-            kind,
-            stage: WriteOutcomeStage::Unknown,
-            detail: "not sent: could not read current charger state".into(),
-        });
-        return Ok(());
+    let Some(base_reply) = state_around_change(gw, iot_id).await? else {
+        return Ok((WriteOutcomeStage::Failed, "not sent: the charger did not answer".into()));
     };
     let before = base_reply.frame.data.clone();
 
@@ -2164,12 +2232,7 @@ async fn apply_write_steps(
                 if let Ok(st) = parse_state_frame(&base_reply.frame, base_reply.reply_time_s) {
                     let _ = ctx.events.send(CloudEvent::DeviceState(st));
                 }
-                let _ = ctx.events.send(CloudEvent::WriteOutcome {
-                    kind,
-                    stage: WriteOutcomeStage::Confirmed,
-                    detail: "already the active configuration; nothing sent".into(),
-                });
-                return Ok(());
+                return Ok((WriteOutcomeStage::Confirmed, "already the active configuration; nothing sent".into()));
             }
             for (i, &b) in want_payload.iter().enumerate() {
                 expect.insert(4 + i, b);
@@ -2189,12 +2252,7 @@ async fn apply_write_steps(
             }
             DisplayWriteRequest::Clock(on) => {
                 let Some(mut cur_ss) = parse_screensaver(&before) else {
-                    let _ = ctx.events.send(CloudEvent::WriteOutcome {
-                        kind,
-                        stage: WriteOutcomeStage::Unknown,
-                        detail: "not sent: baseline state missing screensaver block".into(),
-                    });
-                    return Ok(());
+                    return Ok((WriteOutcomeStage::Failed, "not sent: baseline state missing screensaver block".into()));
                 };
                 let before_block = &before[SCREENSAVER_START..SCREENSAVER_END];
                 cur_ss.enabled = *on;
@@ -2215,12 +2273,7 @@ async fn apply_write_steps(
                 wallpaper,
             } => {
                 let Some(cur_ss) = parse_screensaver(&before) else {
-                    let _ = ctx.events.send(CloudEvent::WriteOutcome {
-                        kind,
-                        stage: WriteOutcomeStage::Unknown,
-                        detail: "not sent: baseline state missing screensaver block".into(),
-                    });
-                    return Ok(());
+                    return Ok((WriteOutcomeStage::Failed, "not sent: baseline state missing screensaver block".into()));
                 };
                 let before_block = &before[SCREENSAVER_START..SCREENSAVER_END];
                 let next_ss = ScreensaverConfig {
@@ -2242,12 +2295,7 @@ async fn apply_write_steps(
                     .map_err(|e| CloudError::Permission(e.to_string()))?
             }
             DisplayWriteRequest::Time => {
-                let _ = ctx.events.send(CloudEvent::WriteOutcome {
-                    kind,
-                    stage: WriteOutcomeStage::Failed,
-                    detail: "use request_clock_sync for SET 06".into(),
-                });
-                return Ok(());
+                return Ok((WriteOutcomeStage::Failed, "use request_clock_sync for SET 06".into()));
             }
         },
     };
@@ -2271,34 +2319,15 @@ async fn apply_write_steps(
     )));
 
     // 3. Single-shot write (renew=false, NEVER retried)
-    let ack = match gw.write_setting(iot_id, &frame, 3).await {
-        Ok(a) => a,
-        Err(err) => {
-            let _ = ctx.events.send(CloudEvent::WriteOutcome {
-                kind,
-                stage: WriteOutcomeStage::Unknown,
-                detail: format!("cloud write uncertain (nothing resent): {err}"),
-            });
-            return Err(err);
-        }
-    };
+    *sent = true;
+    let ack = gw.write_setting(iot_id, &frame, 3).await?;
     if ack.malformed {
-        let _ = ctx.events.send(CloudEvent::WriteOutcome {
-            kind,
-            stage: WriteOutcomeStage::Unknown,
-            detail: "malformed acknowledgement from charger (nothing resent)".into(),
-        });
-        return Ok(());
+        return Ok((WriteOutcomeStage::Unknown, "malformed acknowledgement from charger (nothing resent)".into()));
     }
     if let Some(status) = ack.ack_status
         && status != 0
     {
-        let _ = ctx.events.send(CloudEvent::WriteOutcome {
-            kind,
-            stage: WriteOutcomeStage::Failed,
-            detail: format!("charger rejected the command (status 0x{status:02X})"),
-        });
-        return Ok(());
+        return Ok((WriteOutcomeStage::Failed, format!("charger rejected the command (status 0x{status:02X})")));
     }
 
     let ack_note = if ack.ack_status.is_some() {
@@ -2317,13 +2346,8 @@ async fn apply_write_steps(
     });
 
     // 4. Fresh AA 01 read-back verification
-    let Some(after_reply) = gw.query(iot_id, 0x01, 3).await? else {
-        let _ = ctx.events.send(CloudEvent::WriteOutcome {
-            kind,
-            stage: WriteOutcomeStage::Unknown,
-            detail: format!("{ack_note}read-back unavailable (nothing resent)"),
-        });
-        return Ok(());
+    let Some(after_reply) = state_around_change(gw, iot_id).await? else {
+        return Ok((WriteOutcomeStage::Unknown, format!("{ack_note}read-back unavailable (nothing resent)")));
     };
     let after = after_reply.frame.data.clone();
     if let Ok(st) = parse_state_frame(&after_reply.frame, after_reply.reply_time_s) {
@@ -2335,12 +2359,7 @@ async fn apply_write_steps(
         others.clear();
     }
     if !wrong.is_empty() || !others.is_empty() {
-        let _ = ctx.events.send(CloudEvent::WriteOutcome {
-            kind,
-            stage: WriteOutcomeStage::Failed,
-            detail: format_readback_mismatch(&wrong, &others, ack_note),
-        });
-        return Ok(());
+        return Ok((WriteOutcomeStage::Failed, format_readback_mismatch(&wrong, &others, ack_note)));
     }
 
     let mut detail = format!("{ack_note}confirmed by read-back");
@@ -2358,12 +2377,7 @@ async fn apply_write_steps(
         });
     }
 
-    let _ = ctx.events.send(CloudEvent::WriteOutcome {
-        kind,
-        stage: WriteOutcomeStage::Confirmed,
-        detail,
-    });
-    Ok(())
+    Ok((WriteOutcomeStage::Confirmed, detail))
 }
 
 pub fn port_snapshot_note(before: Option<&PortSnapshot>, after: &PortSnapshot) -> String {
@@ -2411,7 +2425,8 @@ async fn apply_clock_init(
             .clock_sync_busy = true;
     }
 
-    let res = async {
+    let mut sent = false;
+    let res: Result<(&str, String, i32), CloudError> = async {
         let _ = gw.query(iot_id, 0x01, 2).await?;
         let now_s = now_epoch_s();
         let frac = now_s % 1.0;
@@ -2425,6 +2440,7 @@ async fn apply_clock_init(
                 code: 0,
                 detail: e.to_string(),
             })?;
+        sent = true;
         let ack = gw.write_setting(iot_id, &frame, 3).await?;
         let (status, detail) = match ack.ack_status {
             Some(code) => {
@@ -2447,11 +2463,24 @@ async fn apply_clock_init(
                 "no acknowledgement seen in cloud for clock write (not retried)".into(),
             ),
         };
-        let rec = clock_init.finished(&reason, status, &detail, Some(offset_used), now_epoch_s(), "cloud");
-        let _ = ctx.events.send(CloudEvent::ClockInit(rec));
-        Ok(())
+        Ok((status, detail, offset_used))
     }
     .await;
+
+    // One result in every case: without it the clock would count as being set for ever
+    let (status, detail, offset, res) = match res {
+        Ok((status, detail, offset)) => (status, detail, Some(offset), Ok(())),
+        Err(err) if sent => (CLOCK_UNKNOWN, format!("not confirmed: {}", err.reason()), None, Err(err)),
+        Err(err) => (CLOCK_FAILED, format!("not sent: {}", err.reason()), None, Err(err)),
+    };
+    if let Err(err) = &res {
+        ctx.emit_diag(format!("cloud-diag: clock write ended with an error ({})", err.technical()));
+    }
+    let rec = clock_init.finished(&reason, status, &detail, offset, now_epoch_s(), "cloud");
+    let _ = ctx.events.send(CloudEvent::ClockInit(rec));
+    if !sent && res.is_err() && reason != REASON_MANUAL {
+        clock_init.retry(&reason);
+    }
 
     {
         ctx.shared

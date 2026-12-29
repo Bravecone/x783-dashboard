@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use crate::account::{AccountIdentity, account_tag, now_epoch_s, region_label};
 use crate::account_flow::AccountFlowCoordinator;
 use crate::account_session::{AccountSessionManager, ManagedAccountApi};
-use crate::devices::{AccountChargerEntry, MatchKind, account_chargers, match_charger};
+use crate::devices::{AccountChargerEntry, MatchKind, account_chargers, listed_chargers, match_charger};
 use crate::engine::StoredCloudSession;
 use crate::error::CloudError;
 use crate::gateway::GatewayClient;
@@ -63,7 +63,6 @@ pub struct AccountAuthSnapshot {
     pub signed_in: bool,
     pub region: String,
     pub email: String,
-    pub masked_email: String,
     pub account_tag: String,
     pub ended: AccountEndedReason,
     pub remaining_s: f64,
@@ -73,7 +72,7 @@ pub struct AccountAuthSnapshot {
 impl AccountAuthSnapshot {
     pub fn status_headline(&self) -> String {
         if self.signed_in {
-            format!("Signed in · {}", region_label(&self.region))
+            format!("Signed in ({})", region_label(&self.region))
         } else {
             match &self.ended {
                 AccountEndedReason::EvictedByOtherSignIn => {
@@ -92,16 +91,12 @@ impl AccountAuthSnapshot {
     pub fn status_detail(&self) -> String {
         if self.signed_in {
             if self.renewable {
-                "Active app session · renews automatically while active (DPAPI protected)".into()
+                "Active app session (DPAPI protected). Renews itself while it is active.".into()
             } else {
                 "Active app session (DPAPI protected)".into()
             }
-        } else if !self.masked_email.is_empty() {
-            format!(
-                "{} · {} · Sign in only when managing devices, wallpapers, or setup.",
-                self.masked_email,
-                region_label(&self.region)
-            )
+        } else if !self.email.is_empty() {
+            format!("{}. Sign in only when managing devices, wallpapers, or setup.", region_label(&self.region))
         } else {
             "Sign in only when adding/removing chargers, uploading wallpapers, or reconnecting Cloud."
                 .into()
@@ -157,25 +152,6 @@ pub struct BrokerSignInOutcome {
     pub gateway_error: Option<String>,
 }
 
-/// Mask an email address for calm UI display without leaking full PII in screenshots/status cards.
-pub fn mask_email(email: &str) -> String {
-    let trimmed = email.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return "••••".into();
-    };
-    let mut chars = local.chars();
-    let first = chars.next().map(|c| c.to_string()).unwrap_or_default();
-    let second = chars.next().map(|c| c.to_string()).unwrap_or_default();
-    if local.chars().count() <= 2 {
-        format!("{first}•••@{domain}")
-    } else {
-        format!("{first}{second}•••@{domain}")
-    }
-}
-
 /// Consolidated single-entry authentication broker shared by all R5 surfaces.
 pub struct AuthBroker {
     accounts: Arc<AccountSessionManager>,
@@ -207,7 +183,6 @@ impl AuthBroker {
         AccountAuthSnapshot {
             signed_in: st.signed_in,
             region,
-            masked_email: mask_email(&st.email),
             email: st.email,
             account_tag: st.account_tag,
             ended: AccountEndedReason::from_ended_str(&st.ended),
@@ -330,7 +305,7 @@ impl AuthBroker {
                     },
                     Err(CloudError::Identity(_)) => GatewayLinkOutcome::NoMatchingCharger,
                     Err(err) => {
-                        gateway_error = Some(err.to_string());
+                        gateway_error = Some(err.explain());
                         GatewayLinkOutcome::NoMatchingCharger
                     }
                 },
@@ -345,8 +320,8 @@ impl AuthBroker {
             region: final_region,
             email: trimmed_email,
             account_tag: tag,
+            chargers: listed_chargers(&raw_devices),
             raw_devices,
-            chargers,
             gateway,
             gateway_error,
         })

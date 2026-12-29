@@ -773,7 +773,7 @@ pub fn render_interactive_chart(
         {
             let samp = &samples[idx];
             if samp.planned_gap {
-                hover_label = format!("{} · Stay Dark (screen kept off)", samp.age_label);
+                hover_label = format!("{}, Stay Dark (screen kept off)", samp.age_label);
             } else {
                 let sx = x_for(idx);
                 let port_w = samp.ports[pidx];
@@ -784,13 +784,13 @@ pub fn render_interactive_chart(
                     pm.fill_path(&pdot, &solid(pr, pg, pb_c, 255), FillRule::Winding, Transform::identity(), None);
                 }
                 hover_label = format!(
-                    "{} · Total {:.1} W · {} {:.1} W",
+                    "{}: total {:.1} W, {} {:.1} W",
                     samp.age_label, samp.total, selected_port_code, port_w
                 );
             }
         } else {
             let age = (window_end - target_ts).max(0.0).round() as u64;
-            hover_label = format!("-{age}s · No sample");
+            hover_label = format!("-{age}s, no sample");
         }
     }
 
@@ -832,10 +832,8 @@ fn custom_wallpaper_palette(wallpaper_id: &str) -> (Color, Color, Color) {
     }
 }
 
-/// Render panoramic 560×170 X783 TFT screen backdrop.
-#[allow(clippy::too_many_arguments)]
+/// The screen when it is dark, when nothing is known about it, or with a custom wallpaper whose picture is not on this PC.
 pub fn render_tft_backdrop(
-    wallpaper_idx: usize,
     wallpaper_id: &str,
     brightness_pct: u8,
     screen_off: bool,
@@ -862,29 +860,7 @@ pub fn render_tft_backdrop(
     }
 
     let (ix, iy, iw, ih) = (3.0, 3.0, wf - 6.0, hf - 6.0);
-    let (c0, c1, accent) = match wallpaper_idx {
-        0 => (
-            Color::from_rgba8(8, 74, 62, 255),
-            Color::from_rgba8(14, 52, 82, 255),
-            Color::from_rgba8(22, 184, 146, 95),
-        ), // Depths (FCA4BD)
-        1 => (
-            Color::from_rgba8(18, 22, 34, 255),
-            Color::from_rgba8(38, 48, 74, 255),
-            Color::from_rgba8(148, 163, 184, 80),
-        ), // Vastness (31F207)
-        2 => (
-            Color::from_rgba8(14, 48, 66, 255),
-            Color::from_rgba8(34, 96, 114, 255),
-            Color::from_rgba8(103, 232, 249, 95),
-        ), // Serenity (1D451E)
-        3 => (
-            Color::from_rgba8(54, 24, 16, 255),
-            Color::from_rgba8(154, 72, 18, 255),
-            Color::from_rgba8(251, 191, 36, 115),
-        ), // Rhythm (C41073)
-        _ => custom_wallpaper_palette(wallpaper_id),
-    };
+    let (c0, c1, accent) = custom_wallpaper_palette(wallpaper_id);
 
     let bg = Paint {
         anti_alias: true,

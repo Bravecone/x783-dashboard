@@ -215,6 +215,11 @@ impl TelemetryStore {
         }
     }
 
+    /// Whether the CSV file of today can be written. `None` when it can, or when nothing is recorded.
+    pub fn probe_csv(&mut self, now: f64) -> Option<io::Error> {
+        self.csv.as_mut().and_then(|c| c.probe(now).err())
+    }
+
     pub fn close(&mut self) {
         if let Some(mut csv) = self.csv.take() {
             csv.close();

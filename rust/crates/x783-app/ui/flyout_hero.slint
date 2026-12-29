@@ -1,6 +1,6 @@
 // The flyout's power card. The Quick Flyout and the Appearance preview use this same component,
 // so the preview always has the real proportions and behaviour.
-import { ConnectionStatus, KeyTarget, ThemePaletteData } from "common.slint";
+import { ConnectionStatus, KeyTarget, LeadNote, ReadingAge, ThemePaletteData } from "common.slint";
 
 component Quiet inherits Text {
     font-size: 11px;
@@ -38,10 +38,10 @@ export component FlyoutHero inherits Rectangle {
     in property <ThemePaletteData> pal;
     in property <int> health: 5;
     in property <int> selected-port: -1;
-    in property <int> viz-style: 1;
-    in property <image> theme-swatch;
+    in property <int> viz-style: 4;
     in property <int> history-window: 1;
     in property <int> y-scale-mode: 0;
+    in property <bool> appearance-open: false;
     in property <string> viz-y-max-text;
     in property <string> viz-peak-text;
     in property <string> hero-watts-num;
@@ -49,9 +49,12 @@ export component FlyoutHero inherits Rectangle {
     in property <color> hero-unit-accent;
     in property <string> metric1-val;
     in property <string> metric2-val;
+    in property <string> hero-lead;
     in property <string> hero-note;
     in property <string> transport-pill-text;
+    in property <string> transport-pill-state;
     in property <string> reading-age;
+    in property <string> reading-note;
     in property <string> graph-message;
     in property <image> viz-image;
     /// Take the free height of the window. Otherwise the card keeps one height for all styles.
@@ -61,12 +64,13 @@ export component FlyoutHero inherits Rectangle {
     in property <length> compact-most: 200px;
     in property <bool> keyboard: false;
     out property <length> plot-w: max(220px, fly-plot-host.width);
-    out property <length> plot-h: max(root.compact ? 60px : 84px, fly-plot-host.height);
-    // Tooltip anchors: centre x and lower edge of the hovered control, relative to this card
-    out property <bool> theme-hovered: fpal-ta.has-hover;
+    out property <length> plot-h: max(root.compact ? 60px : 112px, fly-plot-host.height);
+    // Tooltip & popover anchors relative to this card
+    out property <bool> appearance-hovered: appearance-btn.hovered;
     out property <bool> scale-hovered: scale-box.hovered;
-    out property <length> theme-tip-x: fpal-ta.absolute-position.x - root.absolute-position.x + 14px;
-    out property <length> theme-tip-y: fpal-ta.absolute-position.y - root.absolute-position.y + 24px;
+    out property <length> appearance-tip-x: appearance-btn.absolute-position.x - root.absolute-position.x + 12px;
+    out property <length> appearance-tip-y: appearance-btn.absolute-position.y - root.absolute-position.y + 20px;
+    out property <Point> appearance-at: appearance-btn.absolute-position;
     out property <length> scale-tip-x: scale-box.absolute-position.x - root.absolute-position.x + 26px;
     out property <length> scale-tip-y: scale-box.absolute-position.y - root.absolute-position.y + 20px;
     // Transport strip at the lower edge of the graph, drawn with it by `transport_strip` in src/power_viz/styles.rs
@@ -80,8 +84,7 @@ export component FlyoutHero inherits Rectangle {
     out property <length> strip-tip-x: fly-plot-host.absolute-position.x - root.absolute-position.x + root.strip-x0 + root.strip-w * max(0, root.strip-at);
     out property <length> strip-tip-y: fly-plot-host.absolute-position.y - root.absolute-position.y + fly-plot-host.height - 13px;
     changed show-strip => { root.strip-at = -1; }
-    callback set-viz-style(int);
-    callback cycle-theme();
+    callback toggle-appearance();
     callback set-history-window(int);
     callback set-y-scale-mode(int);
     callback viz-viewport-changed();
@@ -113,98 +116,18 @@ export component FlyoutHero inherits Rectangle {
     VerticalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        padding-top: 6px;
+        padding-top: 8px;
         padding-bottom: 7px;
-        spacing: 5px;
+        spacing: 6px;
 
-        // Style, theme and connection status
-        HorizontalLayout {
-            height: root.compact ? 0px : 28px;
-            visible: !root.compact;
-            spacing: 6px;
-
-            Rectangle {
-                width: min(228px, root.width - 176px);
-                height: 24px;
-                y: 2px;
-                border-radius: 7px;
-                background: pal.glass;
-                border-width: 1px;
-                border-color: pal.rule;
-
-                HorizontalLayout {
-                    padding: 2px;
-                    spacing: 2px;
-                    for label[i] in ["Prec", "Pixel", "Scope", "Radial", "Min"] : Rectangle {
-                        horizontal-stretch: 1;
-                        border-radius: 5px;
-                        background: root.viz-style == i
-                            ? (dark ? #2c343f : #ffffff)
-                            : (fstyle-ta.has-hover ? pal.rule : transparent);
-                        Text {
-                            text: label;
-                            font-size: 10.5px;
-                            font-weight: root.viz-style == i ? 600 : 400;
-                            color: root.viz-style == i || fstyle-ta.has-hover ? pal.ink : pal.quiet;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        fstyle-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.set-viz-style(i); }
-                        }
-                    }
-                }
-                if keyboard : KeyTarget {
-                    ring: pal.accent; steps: true;
-                    accessible-role: AccessibleRole.groupbox; accessible-label: "Flyout style";
-                    step(d) => { root.set-viz-style(mod(root.viz-style + d + 5, 5)); }
-                }
-            }
-
-            Rectangle {
-                width: 28px;
-                height: 24px;
-                y: 2px;
-                border-radius: 7px;
-                background: fpal-ta.has-hover ? pal.rule : pal.glass;
-                border-width: 1px;
-                border-color: fpal-ta.has-hover ? pal.accent.transparentize(0.35) : pal.rule;
-                accessible-role: AccessibleRole.button;
-                accessible-label: "Next colour theme";
-                accessible-action-default => { root.cycle-theme(); }
-
-                Image {
-                    x: 4px;
-                    y: 6px;
-                    width: 20px;
-                    height: 12px;
-                    source: root.theme-swatch;
-                    image-fit: fill;
-                }
-                fpal-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.cycle-theme(); }
-                }
-                if keyboard : KeyTarget { ring: pal.accent; activated => { root.cycle-theme(); } }
-            }
-
-            ConnectionStatus {
-                horizontal-stretch: 1;
-                dark: root.dark;
-                health: root.health;
-                live-accent: pal.accent;
-                text: root.transport-pill-text;
-            }
-        }
-
-        // Reading, load and free capacity
+        // Reading, aligned connection status, load and free capacity (Monitoring-First layout)
         if !root.radial : HorizontalLayout {
             height: 58px;
             spacing: 8px;
 
             VerticalLayout {
                 horizontal-stretch: 1;
+                alignment: center;
                 spacing: 0px;
                 HorizontalLayout {
                     alignment: start;
@@ -225,28 +148,42 @@ export component FlyoutHero inherits Rectangle {
                         vertical-alignment: bottom;
                     }
                 }
-                Quiet {
-                    text: root.hero-note;
-                    color: pal.quiet;
-                    overflow: elide;
+                LeadNote { pal: root.pal; lead: root.hero-lead; note: root.hero-note; }
+            }
+
+            VerticalLayout {
+                alignment: root.offline ? space-between : center;
+                spacing: 5px;
+
+                if !root.compact : ConnectionStatus {
+                    height: 18px;
+                    min-width: min(172px, root.width * 0.44);
+                    dark: root.dark;
+                    health: root.health;
+                    ink: pal.ink;
+                    text: root.transport-pill-text;
+                    state: root.transport-pill-state;
                 }
-            }
-            if !root.offline : VerticalLayout {
-                alignment: center;
-                spacing: 3px;
-                Quiet { text: root.load-text; font-size: 12px; color: pal.quiet; horizontal-alignment: right; }
-                Quiet { text: root.free-text; font-size: 12px; color: pal.quiet; horizontal-alignment: right; }
-            }
-            if root.offline : VerticalLayout {
-                alignment: center;
-                ConnectButton { label: root.connect-label; pal: root.pal; keyboard: root.keyboard; clicked => { root.connect(); } }
+
+                if !root.offline && root.hero-has-unit : HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    Quiet { text: root.load-text; font-size: 11.5px; color: pal.quiet; horizontal-alignment: right; }
+                    if root.width >= 340px : Quiet { text: root.free-text; font-size: 11.5px; color: pal.quiet; horizontal-alignment: right; }
+                }
+
+                if root.offline : HorizontalLayout {
+                    alignment: end;
+                    ConnectButton { label: root.connect-label; pal: root.pal; keyboard: root.keyboard; clicked => { root.connect(); } }
+                }
             }
         }
 
         fly-plot-host := Rectangle {
-            property <length> fixed-height: root.radial ? 157px : 102px;
+            // Reallocates the removed top selector bar height (+33 px) directly to the graph.
+            property <length> fixed-height: root.radial ? 190px : 135px;
             vertical-stretch: 1;
-            min-height: root.compact ? (root.radial ? 125px : 62px) : root.grows ? 84px : self.fixed-height;
+            min-height: root.compact ? (root.radial ? 125px : 62px) : root.grows ? 108px : self.fixed-height;
             preferred-height: self.fixed-height;
             max-height: root.compact ? max(self.min-height, root.compact-most) : root.grows ? 100000px : self.fixed-height;
             border-radius: 9px;
@@ -346,20 +283,24 @@ export component FlyoutHero inherits Rectangle {
                     font-size: 10.5px;
                     color: pal.quiet;
                 }
-                if root.hero-has-unit : Quiet {
-                    x: 9px; y: 6px;
-                    text: root.hero-note;
-                    font-size: 10.5px;
-                    color: pal.quiet;
+                if root.hero-has-unit : LeadNote {
+                    x: 9px; y: 6px; width: self.preferred-width; height: self.preferred-height;
+                    pal: root.pal; lead: root.hero-lead; note: root.hero-note; size: 10.5px;
+                }
+                if !root.compact : ConnectionStatus {
+                    x: parent.width - self.width - 9px; y: 6px;
+                    width: min(parent.width * 0.48, 172px); height: 18px;
+                    dark: root.dark; health: root.health; ink: pal.ink;
+                    text: root.transport-pill-text; state: root.transport-pill-state;
                 }
                 if !root.offline : Quiet {
-                    x: parent.width - self.width - 9px; y: 6px;
+                    x: parent.width - self.width - 9px; y: root.compact ? 6px : 25px;
                     text: root.free-text;
                     font-size: 10.5px;
                     color: pal.quiet;
                 }
                 if root.offline : ConnectButton {
-                    x: parent.width - self.width - 8px; y: 8px;
+                    x: parent.width - self.width - 8px; y: root.compact ? 8px : 28px;
                     label: root.connect-label; pal: root.pal; keyboard: root.keyboard;
                     clicked => { root.connect(); }
                 }
@@ -428,14 +369,9 @@ export component FlyoutHero inherits Rectangle {
                 font-weight: 600;
             }
 
-            Quiet {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                text: root.reading-age;
-                font-size: 10.5px;
-                color: pal.quiet;
-                horizontal-alignment: right;
-                overflow: elide;
+            ReadingAge {
+                horizontal-stretch: 1; align: right;
+                pal: root.pal; text: root.reading-age; note: root.reading-note; size: 10.5px;
             }
 
             scale-box := Rectangle {
@@ -466,6 +402,43 @@ export component FlyoutHero inherits Rectangle {
                 if keyboard && !root.gauge : KeyTarget {
                     ring: pal.accent;
                     activated => { root.set-y-scale-mode(root.y-scale-mode == 0 ? 1 : 0); }
+                }
+            }
+
+            // Compact Graph Appearance trigger (all five styles, including Precision & Radial gauges)
+            appearance-btn := Rectangle {
+                out property <bool> hovered: fapp-ta.has-hover;
+                width: 24px;
+                height: 20px;
+                y: 1px;
+                border-radius: 5px;
+                background: root.appearance-open
+                    ? pal.tint
+                    : (fapp-ta.has-hover ? pal.rule : pal.glass);
+                border-width: 1px;
+                border-color: root.appearance-open
+                    ? pal.accent
+                    : (fapp-ta.has-hover ? pal.accent.transparentize(0.35) : pal.rule);
+                accessible-role: AccessibleRole.button;
+                accessible-label: "Graph appearance";
+                accessible-action-default => { root.toggle-appearance(); }
+
+                // Native geometric sliders glyph (pixel-sharp at 100%–250% DPI)
+                property <color> glyph-col: root.appearance-open || fapp-ta.has-hover ? pal.accent : pal.quiet;
+                Rectangle { x: 6px; y: 5px; width: 12px; height: 1.4px; border-radius: 0.7px; background: parent.glyph-col; }
+                Rectangle { x: 8px; y: 3.8px; width: 3.6px; height: 3.6px; border-radius: 1.8px; background: parent.glyph-col; }
+                Rectangle { x: 6px; y: 9.3px; width: 12px; height: 1.4px; border-radius: 0.7px; background: parent.glyph-col; }
+                Rectangle { x: 13px; y: 8.1px; width: 3.6px; height: 3.6px; border-radius: 1.8px; background: parent.glyph-col; }
+                Rectangle { x: 6px; y: 13.6px; width: 12px; height: 1.4px; border-radius: 0.7px; background: parent.glyph-col; }
+                Rectangle { x: 9px; y: 12.4px; width: 3.6px; height: 3.6px; border-radius: 1.8px; background: parent.glyph-col; }
+
+                fapp-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-appearance(); }
+                }
+                if keyboard : KeyTarget {
+                    ring: pal.accent;
+                    activated => { root.toggle-appearance(); }
                 }
             }
         }

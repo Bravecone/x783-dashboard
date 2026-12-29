@@ -67,7 +67,7 @@ impl ChangeStage {
                 Self::NotSent
             }
             _ if has(&["rejected"]) => Self::Refused,
-            _ if has(&["timed out", "timeout", "no result from the connection"]) => {
+            _ if has(&["timed out", "timeout", "no result from the connection", "did not answer in time"]) => {
                 Self::TimedOut
             }
             "unknown" => Self::Unverified,
@@ -1800,15 +1800,15 @@ impl DisplayCoordinator {
     pub fn quiet_text(&self, status: &QuietStatus, settings: &Settings) -> String {
         if self.quiet_mode.as_deref() == Some(night::BLE_SAMPLE) {
             if status.burst {
-                return "Screen off · sampling now".into();
+                return "Screen off, sampling now".into();
             }
-            let base = format!("Screen off · readings every {} min", self.sample_min(settings));
+            let base = format!("Screen off, readings every {} min", self.sample_min(settings));
             return match status.next_burst_in {
                 Some(nxt) => format!("{base} (next in {} min)", ((nxt / 60.0).round() as i64).max(1)),
                 None => base,
             };
         }
-        "Screen off · Monitoring paused".into()
+        "Screen off, monitoring paused".into()
     }
 
     /// After sleep: what was asked for before it is not sent any more.

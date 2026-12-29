@@ -312,11 +312,29 @@ pub fn run_self_test(out_dir: &Path) -> Result<usize, String> {
     }
     results.push(json!({ "check": "flyout_multi_dpi_placement", "ok": true }));
 
-    // 6b. Appearance settings persistence & Default Green uniform #5ce6b1 connector verification
+    // 6b. Factory appearance defaults (Dark + UGREEN green accent + Line/Rainbow + Minimal/Rainbow),
+    // Default Green independent graph palette, and persistence round-trip verification.
     let mut app_cfg = AppearanceSettings::default();
+    if !app_cfg.dark
+        || app_cfg.accent_theme != ColourTheme::DefaultGreen
+        || app_cfg.overview_style != OverviewStyle::Line
+        || app_cfg.graph_palette != GraphPalette::Spectrum
+        || app_cfg.visualization != VizStyle::Minimal
+        || app_cfg.theme != ColourTheme::Rainbow
+        || app_cfg.mapping != ColourMapping::Gradient
+    {
+        return Err("Factory defaults must be Dark + UGREEN green accent + Overview Line/Rainbow + Flyout Minimal/Rainbow".into());
+    }
     let def_pal = app_cfg.resolved_palette(Some(true));
-    if def_pal.accent != (92, 230, 177) || (0..8).any(|i| def_pal.port_ink(i) != (92, 230, 177)) {
-        return Err("Default Green must default to uniform #5ce6b1 active connectors".into());
+    if def_pal.accent != (92, 230, 177) {
+        return Err("Factory application accent must default to UGREEN green (#5ce6b1)".into());
+    }
+    let mut green_cfg = app_cfg.clone();
+    green_cfg.custom_accent = "#ff8b51".into();
+    green_cfg.apply_theme(ColourTheme::DefaultGreen);
+    let green_pal = green_cfg.resolved_palette(Some(true));
+    if green_pal.accent != (255, 139, 81) || (0..8).any(|i| green_pal.port_ink(i) != (92, 230, 177)) {
+        return Err("Default Green graph theme must render #5ce6b1 connectors while keeping application accent independent".into());
     }
     app_cfg.overview_style = OverviewStyle::Bars;
     app_cfg.graph_palette = GraphPalette::Sunset;
@@ -604,7 +622,7 @@ pub fn run_self_test(out_dir: &Path) -> Result<usize, String> {
                             && w.get_overview_average() != "—";
                         if slug == "overview_desk" {
                             valid &= w.get_event_summary_text().contains("PPS → PD")
-                                && w.get_hour_coverage().starts_with("Partial");
+                                && (1..60).any(|m| w.get_hour_coverage() == format!("{m} of 60 min").as_str());
                         }
                         if port == Some(0) {
                             ctrl.inspect_overview(w, Some(0.5), 0);
@@ -639,7 +657,7 @@ pub fn run_self_test(out_dir: &Path) -> Result<usize, String> {
                 let mut valid = false;
                 render_window_headless_synced(&sw, 1060., 700., 1., &png, FullDashboardWindow::new, |w| {
                     ctrl.sync_dashboard(w);
-                    valid = w.get_reading_age().contains("10s interval")
+                    valid = w.get_reading_note() == " (every ~10s)"
                         && w.get_overview_average() == "37.1 W";
                 })?;
                 if !valid {
@@ -683,7 +701,7 @@ pub fn run_self_test(out_dir: &Path) -> Result<usize, String> {
             let mut irr_valid = false;
             render_window_headless_synced(&sw, 1060., 700., 1., &irr_png, FullDashboardWindow::new, |w| {
                 ctrl.sync_dashboard(w);
-                irr_valid = w.get_reading_age().contains("13s cadence")
+                irr_valid = w.get_reading_note() == " (every ~13s)"
                     && w.get_overview_peak() == "2.7 W";
             })?;
             if !irr_valid {
@@ -1018,7 +1036,7 @@ pub fn run_self_test(out_dir: &Path) -> Result<usize, String> {
         }
 
         let setup_png = out_dir.join(format!("setup_welcome_{label}.png"));
-        let (sw_w, sw_h) = render_window_headless(&sw, 680.0, 620.0, scale, &setup_png, || {
+        let (sw_w, sw_h) = render_window_headless(&sw, 720.0, 536.0, scale, &setup_png, || {
             let w = SetupWizardWindow::new()?;
             ctrl.open_setup_flow();
             ctrl.sync_setup_window(&w);
@@ -1032,15 +1050,15 @@ pub fn run_self_test(out_dir: &Path) -> Result<usize, String> {
             "file": setup_png.file_name().unwrap().to_string_lossy(),
         }));
 
-        let setup_c_png = out_dir.join(format!("setup_enrollment_{label}.png"));
-        let (sc_w, sc_h) = render_window_headless(&sw, 680.0, 620.0, scale, &setup_c_png, || {
+        let setup_c_png = out_dir.join(format!("setup_connection_{label}.png"));
+        let (sc_w, sc_h) = render_window_headless(&sw, 720.0, 536.0, scale, &setup_c_png, || {
             let w = SetupWizardWindow::new()?;
-            ctrl.setup.step = SetupStep::PathCScanAndMaterial;
+            ctrl.setup.step = SetupStep::Connection;
             ctrl.sync_setup_window(&w);
             Ok(w)
         })?;
         results.push(json!({
-            "check": format!("headless_setup_enrollment_{label}"),
+            "check": format!("headless_setup_connection_{label}"),
             "ok": true,
             "width": sc_w,
             "height": sc_h,

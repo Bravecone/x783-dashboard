@@ -92,6 +92,8 @@ pub struct ConnectionLog {
     current: TransportKind,
     link_up: bool,
     expected_loss: Option<LossCause>,
+    /// Kept beyond the hour of the graphs: how the present transport came to be the one in use.
+    last_change: Option<TransportChange>,
 }
 
 impl ConnectionLog {
@@ -102,7 +104,24 @@ impl ConnectionLog {
             current: selected,
             link_up: false,
             expected_loss: None,
+            last_change: None,
         }
+    }
+
+    /// The latest completed change, however long ago.
+    pub fn last_change(&self) -> Option<&TransportChange> {
+        self.last_change.as_ref()
+    }
+
+    /// The loss the connection has not come back from. A requested change is not one: see `pending`.
+    pub fn ongoing_loss(&self) -> Option<&ConnectionLoss> {
+        if self.link_up || self.pending().is_some() {
+            return None;
+        }
+        self.events.iter().rev().find_map(|e| match e {
+            ConnectionEvent::Loss(l) => Some(l),
+            _ => None,
+        }).filter(|l| l.restored.is_none() && l.transport == self.current)
     }
 
     pub fn events(&self) -> impl DoubleEndedIterator<Item = &ConnectionEvent> {
@@ -191,6 +210,7 @@ impl ConnectionLog {
             // The first reading proves the link, even if the engine reports it a moment later
             open.connected = open.connected.map(|c| c.min(ts)).or(Some(ts));
             open.completed = Some(ts);
+            self.last_change = Some(*open);
         }
         self.current = transport;
         self.prune(ts);
@@ -310,6 +330,29 @@ mod tests {
         log.on_reading(Bluetooth, 55.0);
         assert_eq!(changes(&log)[1].from, Cloud);
         assert_eq!(changes(&log)[1].completed, Some(55.0));
+    }
+
+    #[test]
+    fn what_goes_on_is_known_however_long_ago_it_began() {
+        let mut log = on_cloud();
+        assert!(log.last_change().is_none() && log.ongoing_loss().is_none());
+        log.request(Bluetooth, 10.0);
+        log.on_state(Disconnected, 11.0);
+        assert!(log.last_change().is_none() && log.ongoing_loss().is_none(), "asked for, not made, and not a loss");
+        log.on_state(Connected, 13.0);
+        log.on_reading(Bluetooth, 14.0);
+        let late = 14.0 + 3.0 * MAX_WINDOW_S;
+        log.on_reading(Bluetooth, late);
+        assert_eq!(log.events().count(), 0, "it has left every graph");
+        assert_eq!(log.last_change().map(|c| (c.from, c.to, c.completed)), Some((Cloud, Bluetooth, Some(14.0))));
+
+        log.on_state(Reconnecting, late + 5.0);
+        assert_eq!(log.ongoing_loss().map(|l| (l.transport, l.at)), Some((Bluetooth, late + 5.0)));
+        log.on_state(Connecting, late + 2.0 * MAX_WINDOW_S);
+        assert!(log.ongoing_loss().is_some(), "still not back");
+        log.on_state(Connected, late + 2.0 * MAX_WINDOW_S + 1.0);
+        assert!(log.ongoing_loss().is_none());
+        assert_eq!(log.last_change().and_then(|c| c.completed), Some(14.0), "the same transport came back: no change");
     }
 
     #[test]

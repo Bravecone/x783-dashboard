@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -138,6 +138,14 @@ pub fn read_rows(path: &Path) -> io::Result<Vec<BTreeMap<String, String>>> {
     Ok(rows)
 }
 
+fn ends_in_a_row(path: &Path) -> Option<bool> {
+    let mut f = File::open(path).ok()?;
+    f.seek(SeekFrom::End(-1)).ok()?;
+    let mut last = [0u8];
+    f.read_exact(&mut last).ok()?;
+    Some(last[0] == b'\n')
+}
+
 /// Daily rotating telemetry CSV writer, isolated per charger profile tag.
 #[derive(Debug)]
 pub struct CsvTelemetryLogger {
@@ -201,7 +209,12 @@ impl CsvTelemetryLogger {
         fs::create_dir_all(&self.directory)?;
         let path = self.choose_path(day);
         let is_new = !path.exists() || fs::metadata(&path).map(|m| m.len()).unwrap_or(0) == 0;
+        // A disk that became full can leave half a row, which the next one must not continue
+        let torn = !is_new && ends_in_a_row(&path) == Some(false);
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        if torn {
+            file.write_all(b"\r\n")?;
+        }
         if is_new {
             file.write_all(format_csv_row(&header(None)).as_bytes())?;
             file.flush()?;
@@ -212,7 +225,22 @@ impl CsvTelemetryLogger {
         Ok(())
     }
 
+    /// Open the file of the day, to find out whether recording is possible at all.
+    pub fn probe(&mut self, now: f64) -> io::Result<()> {
+        let day = TimeZone::system().to_datetime(Timestamp::from_second(now as i64).unwrap_or(Timestamp::UNIX_EPOCH));
+        self.open_day(&format!("{:04}{:02}{:02}", day.year(), day.month(), day.day()))
+    }
+
+    /// Append one reading. After an error the file is opened anew with the next one.
     pub fn write(&mut self, snap: &PortSnapshot) -> io::Result<()> {
+        let res = self.append(snap);
+        if res.is_err() {
+            self.close();
+        }
+        res
+    }
+
+    fn append(&mut self, snap: &PortSnapshot) -> io::Result<()> {
         let secs = snap.timestamp.floor() as i64;
         let millis = ((snap.timestamp - (secs as f64)) * 1000.0).round().clamp(0.0, 999.0) as i32;
         let ts = Timestamp::from_second(secs).unwrap_or(Timestamp::UNIX_EPOCH);

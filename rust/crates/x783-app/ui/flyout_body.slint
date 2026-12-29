@@ -1,7 +1,7 @@
 // Everything inside the Quick Flyout. The Flyout window and the preview of the Appearance workspace use this
 // same component, so the preview cannot drift from the real one.
 import {
-    ChargingModeCard, FlyoutIconButton, KeyTarget, NexodePortTile, PortTileData, SimulatedBadge, ThemePaletteData,
+    ChargingModeCard, FlyoutIconButton, KeyTarget, NexodePortTile, NoticeBar, PortTileData, SimulatedBadge, ThemePaletteData,
 } from "common.slint";
 import { FlyoutHero } from "flyout_hero.slint";
 
@@ -16,8 +16,8 @@ export component FlyoutBody inherits VerticalLayout {
     in property <string> dev-badge: "";
     in property <bool> simulated: false;
     in property <string> simulation-name;
-    in property <int> viz-style: 1;
-    in property <image> theme-swatch;
+    in property <int> viz-style: 4;
+    in property <bool> appearance-open: false;
     in property <int> history-window: 1;
     in property <int> y-scale-mode: 0;
     in property <string> viz-y-max-text;
@@ -27,10 +27,14 @@ export component FlyoutBody inherits VerticalLayout {
     in property <color> hero-unit-accent;
     in property <string> metric1-val;
     in property <string> metric2-val;
+    in property <string> hero-lead;
     in property <string> hero-note;
     in property <string> transport-pill-text;
+    in property <string> transport-pill-state;
     in property <string> reading-age;
+    in property <string> reading-note;
     in property <string> graph-message;
+    in property <string> selected-summary-lead;
     in property <string> selected-summary-text;
     in property <string> display-summary-text;
     in property <int> active-mode: 0;
@@ -38,6 +42,12 @@ export component FlyoutBody inherits VerticalLayout {
     in property <string> confirm-mode-name;
     in property <string> mode-status-text;
     in property <bool> mode-busy: false;
+    in property <string> mode-result-text;
+    in property <int> mode-result-tone: 0;
+    in property <string> notice-text;
+    in property <string> notice-action;
+    in property <string> notice-second;
+    in property <int> notice-tone: 1;
     in property <bool> mode-write-allowed: false;
     in property <[PortTileData]> ports;
     in property <image> viz-image;
@@ -45,6 +55,12 @@ export component FlyoutBody inherits VerticalLayout {
     in property <length> strip-x0;
     in property <length> strip-w;
     in property <string> transport-summary;
+    /// Contextual passive Bluetooth check state (only rendered when Cloud is unavailable or a check is active/completed).
+    in property <bool> can-check-bluetooth: false;
+    in property <bool> ble-probe-busy: false;
+    in property <bool> ble-check-visible: false;
+    in property <int> ble-check-tone: 0;
+    in property <string> ble-check-text: "";
     /// Reachable with Tab. Off in the preview, whose controls do nothing.
     in property <bool> keyboard: true;
 
@@ -56,10 +72,11 @@ export component FlyoutBody inherits VerticalLayout {
     out property <bool> dash-hovered: dash-btn.hovered;
     out property <bool> dash-labelled: dash-btn.labelled;
     out property <bool> close-hovered: close-btn.hovered;
-    out property <bool> theme-hovered: hero.theme-hovered;
+    out property <bool> appearance-hovered: hero.appearance-hovered;
     out property <bool> scale-hovered: hero.scale-hovered;
     out property <Point> pin-at: pin-btn.absolute-position;
-    out property <Point> theme-tip: { x: hero.absolute-position.x + hero.theme-tip-x, y: hero.absolute-position.y + hero.theme-tip-y };
+    out property <Point> appearance-tip: { x: hero.absolute-position.x + hero.appearance-tip-x, y: hero.absolute-position.y + hero.appearance-tip-y };
+    out property <Point> appearance-at: hero.appearance-at;
     out property <Point> scale-tip: { x: hero.absolute-position.x + hero.scale-tip-x, y: hero.absolute-position.y + hero.scale-tip-y };
     out property <Point> strip-tip: { x: hero.absolute-position.x + hero.strip-tip-x, y: hero.absolute-position.y + hero.strip-tip-y };
     /// Where the row of port tiles is, for the preview.
@@ -73,8 +90,7 @@ export component FlyoutBody inherits VerticalLayout {
     callback hide-flyout();
     callback toggle-pin();
     callback select-port(int);
-    callback set-viz-style(int);
-    callback cycle-theme();
+    callback toggle-appearance();
     callback set-history-window(int);
     callback set-y-scale-mode(int);
     callback viz-viewport-changed();
@@ -82,6 +98,11 @@ export component FlyoutBody inherits VerticalLayout {
     callback confirm-mode-apply();
     callback cancel-mode-apply();
     callback toggle-connect();
+    callback run-ble-probe();
+    callback dismiss-ble-check();
+    callback dismiss-mode-result();
+    callback dismiss-notice();
+    callback act-on-notice(int);
 
         padding-left: 12px;
         padding-right: 12px;
@@ -120,7 +141,7 @@ export component FlyoutBody inherits VerticalLayout {
                         // Wider than its column on purpose: the name of a scenario runs on below the badge
                         rating := Text {
                             x: 0px;
-                            text: root.simulated ? "300 W · " + root.simulation-name : "300 W";
+                            text: root.simulated ? "Scenario: " + root.simulation-name : "300 W";
                             font-size: 10px;
                             color: pal.quiet;
                             vertical-alignment: center;
@@ -186,24 +207,164 @@ export component FlyoutBody inherits VerticalLayout {
             }
         }
 
+        if root.notice-text != "" : NoticeBar {
+            dark: root.dark; pal: root.pal; keyboard: root.keyboard;
+            tone: root.notice-tone; text: root.notice-text; action: root.notice-action; second: root.notice-second;
+            act(i) => { root.act-on-notice(i); }
+            dismiss => { root.dismiss-notice(); }
+        }
+
+        // Contextual passive Bluetooth check bar: zero space consumed when connectivity is healthy and no check result is active.
+        if (root.can-check-bluetooth && root.health == 3) || root.ble-check-visible : Rectangle {
+            vertical-stretch: 0;
+            border-radius: 10px;
+            background: root.ble-check-visible
+                ? (root.ble-check-tone == 1
+                    ? (dark ? #132030 : #eff6ff)
+                    : root.ble-check-tone == 2
+                    ? (dark ? #0f241f : #ecfdf5)
+                    : root.ble-check-tone == 4
+                    ? (dark ? #261e12 : #fffbeb)
+                    : (dark ? #191f28 : #f1f5f9))
+                : (dark ? #2d141b : #ffe4e6);
+            border-width: 1px;
+            border-color: root.ble-check-visible
+                ? (root.ble-check-tone == 1
+                    ? (dark ? #2c4e75 : #93c5fd)
+                    : root.ble-check-tone == 2
+                    ? (dark ? #1f5c4a : #6ee7b7)
+                    : root.ble-check-tone == 4
+                    ? (dark ? #78521a : #fcd34d)
+                    : (dark ? #303a49 : #cbd5e1))
+                : (dark ? #7f1d2d : #fda4af);
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 7px;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        y: 5px;
+                        border-radius: 3.5px;
+                        background: root.ble-check-visible
+                            ? (root.ble-check-tone == 1
+                                ? #38bdf8
+                                : root.ble-check-tone == 2
+                                ? #10d98e
+                                : root.ble-check-tone == 4
+                                ? #f59e0b
+                                : (dark ? #94a3b8 : #64748b))
+                            : #f43f5e;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.ble-check-visible ? root.ble-check-text : "Charger offline in UGREEN Cloud";
+                        font-size: 10.5px;
+                        font-weight: 500;
+                        color: root.ble-check-visible
+                            ? (root.ble-check-tone == 1
+                                ? (dark ? #bae6fd : #1d4ed8)
+                                : root.ble-check-tone == 2
+                                ? (dark ? #a7f3d0 : #047857)
+                                : root.ble-check-tone == 4
+                                ? (dark ? #fde68a : #92400e)
+                                : pal.ink)
+                            : (dark ? #fda4af : #be123c);
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: end;
+
+                    if (root.can-check-bluetooth && root.health == 3) || root.ble-probe-busy : Rectangle {
+                        height: 22px;
+                        border-radius: 6px;
+                        background: root.ble-probe-busy
+                            ? (dark ? #1c293d : #cbd5e1)
+                            : fble-ta.has-hover ? #34e6a2 : #10d98e;
+                        opacity: root.ble-probe-busy ? 0.85 : 1.0;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: root.ble-probe-busy ? "Checking Bluetooth" : "Check Bluetooth";
+                        accessible-action-default => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: root.ble-probe-busy ? "Checking Bluetooth…" : "Check Bluetooth";
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: root.ble-probe-busy ? (dark ? #7dd3fc : #334155) : #052017;
+                                vertical-alignment: center;
+                            }
+                        }
+                        fble-ta := TouchArea {
+                            enabled: !root.ble-probe-busy;
+                            mouse-cursor: root.ble-probe-busy ? default : pointer;
+                            clicked => { if (!root.ble-probe-busy) { root.run-ble-probe(); } }
+                        }
+                        if root.keyboard && !root.ble-probe-busy : KeyTarget { ring: pal.ink; activated => { root.run-ble-probe(); } }
+                    }
+
+                    if root.ble-check-visible && !root.ble-probe-busy : Rectangle {
+                        height: 22px;
+                        border-radius: 6px;
+                        background: fdsm-ta.has-hover ? (dark ? #2a3342 : #e2e8f0) : transparent;
+                        border-width: 1px;
+                        border-color: dark ? #364152 : #cbd5e1;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: "Dismiss Bluetooth check result";
+                        accessible-action-default => { root.dismiss-ble-check(); }
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: "Dismiss";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: pal.quiet;
+                                vertical-alignment: center;
+                            }
+                        }
+                        fdsm-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.dismiss-ble-check(); }
+                        }
+                        if root.keyboard : KeyTarget { ring: pal.ink; activated => { root.dismiss-ble-check(); } }
+                    }
+                }
+            }
+        }
+
         // 2. Power card, shared with the Appearance preview
         hero := FlyoutHero {
             vertical-stretch: 1; grows: true; keyboard: root.keyboard;
             dark: root.dark; pal: root.pal; health: root.health;
             selected-port: root.selected-port; viz-style: root.viz-style;
+            appearance-open: root.appearance-open;
             history-window: root.history-window; y-scale-mode: root.y-scale-mode;
             viz-y-max-text: root.viz-y-max-text; viz-peak-text: root.viz-peak-text;
             hero-watts-num: root.hero-watts-num; hero-has-unit: root.hero-has-unit;
             metric1-val: root.metric1-val;
             metric2-val: root.metric2-val;
-            transport-pill-text: root.transport-pill-text; reading-age: root.reading-age;
-            theme-swatch: root.theme-swatch; hero-unit-accent: root.hero-unit-accent;
-            hero-note: root.hero-note; graph-message: root.graph-message;
+            transport-pill-text: root.transport-pill-text; transport-pill-state: root.transport-pill-state;
+            reading-age: root.reading-age; reading-note: root.reading-note;
+            hero-unit-accent: root.hero-unit-accent;
+            hero-lead: root.hero-lead; hero-note: root.hero-note; graph-message: root.graph-message;
             viz-image: root.viz-image;
             show-strip: root.transport-strip; strip-x0: root.strip-x0; strip-w: root.strip-w;
             strip-summary: root.transport-summary;
-            set-viz-style(i) => { root.set-viz-style(i); }
-            cycle-theme => { root.cycle-theme(); }
+            toggle-appearance => { root.toggle-appearance(); }
             set-history-window(i) => { root.set-history-window(i); }
             set-y-scale-mode(i) => { root.set-y-scale-mode(i); }
             viz-viewport-changed => { root.viz-viewport-changed(); }
@@ -269,10 +430,19 @@ export component FlyoutBody inherits VerticalLayout {
                 HorizontalLayout {
                     padding-left: 4px;
                     padding-right: 4px;
+                    spacing: 12px;
+                    if root.selected-summary-lead != "" : Text {
+                        text: root.selected-summary-lead;
+                        font-size: 10.5px;
+                        font-weight: root.selected-port >= 0 ? 600 : 400;
+                        color: root.selected-port >= 0 ? pal.ink : pal.quiet;
+                    }
                     Text {
+                        horizontal-stretch: 1; min-width: 0px;
                         text: root.selected-summary-text;
                         font-size: 10.5px;
                         color: root.selected-port >= 0 ? pal.ink : pal.quiet;
+                        horizontal-alignment: root.selected-summary-lead != "" ? right : left;
                         wrap: word-wrap;
                     }
                 }
@@ -290,6 +460,8 @@ export component FlyoutBody inherits VerticalLayout {
             confirm-mode-name: root.confirm-mode-name;
             mode-status-text: root.mode-status-text;
             mode-busy: root.mode-busy;
+            mode-result-text: root.mode-result-text; mode-result-tone: root.mode-result-tone;
+            dismiss-mode-result => { root.dismiss-mode-result(); }
             mode-write-allowed: root.mode-write-allowed;
             compact: true;
             keyboard: root.keyboard;
@@ -315,7 +487,7 @@ export component FlyoutBody inherits VerticalLayout {
                     horizontal-stretch: 1;
                     spacing: 6px;
 
-                    Text {
+                    if root.width >= 400px : Text {
                         text: "Display";
                         font-size: 10.5px;
                         color: pal.quiet;

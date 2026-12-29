@@ -77,21 +77,8 @@ export struct AccountDeviceData {
     online-text: string,
     is-online: bool,
     is-configured: bool,
-}
-
-export struct SetupBleDeviceData {
-    name: string,
-    address: string,
-    rssi-text: string,
-    detail-text: string,
-    selected: bool,
-}
-
-export struct SetupWifiNetworkData {
-    ssid: string,
-    signal-text: string,
-    security-text: string,
-    selected: bool,
+    /// A registration that stopped on the way: it can only be removed
+    unfinished: bool,
 }
 
 export component MiniSwitch inherits Rectangle {
@@ -135,9 +122,12 @@ export component TelemetryPill inherits Rectangle {
     // 0 = Live, 1 = Stale, 2 = Paused (Stay Dark), 3 = Offline/Error, 4 = Connecting, 5 = Disconnected
     in property <int> health: 0;
     in property <string> text: "UGREEN Cloud";
-    in property <color> live-accent: #5ce6b1;
+    /// The state of the connection, quieter than its name. Empty while it is healthy: then the green dot says it.
+    in property <string> state;
+    in property <color> live-accent: dark ? #5ce6b1 : #008e74;
     in property <bool> clickable: true;
     callback clicked();
+    property <string> spoken: root.text + (root.health == 0 ? ", connected" : root.state != "" ? " " + root.state : "");
 
     height: 24px;
     border-radius: 12px;
@@ -164,7 +154,7 @@ export component TelemetryPill inherits Rectangle {
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 10px;
-        spacing: 5px;
+        spacing: 4px;
         alignment: center;
 
         Rectangle {
@@ -185,7 +175,7 @@ export component TelemetryPill inherits Rectangle {
                 : root.live-accent;
         }
 
-        Text {
+        name := Text {
             text: root.text;
             font-size: 10.5px;
             font-weight: 600;
@@ -199,6 +189,16 @@ export component TelemetryPill inherits Rectangle {
                 ? (dark ? #cbd5e1 : #475569)
                 : (dark ? #dcebe6 : #0b5d47);
             vertical-alignment: center;
+            min-width: root.state != "" ? self.preferred-width : 0px;
+            overflow: elide;
+        }
+        if root.state != "" : Text {
+            text: root.state;
+            font-size: 10.5px;
+            color: name.color;
+            opacity: 0.82;
+            vertical-alignment: center;
+            min-width: 0px;
             overflow: elide;
         }
     }
@@ -208,6 +208,13 @@ export component TelemetryPill inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    if root.clickable : Rectangle {
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.spoken;
+        accessible-description: "Opens Devices";
+        accessible-action-default => { root.clicked(); }
+    }
+    if !root.clickable : Rectangle { accessible-role: AccessibleRole.text; accessible-label: root.spoken; }
 }
 
 /// Makes a control reachable with Tab and usable with Enter or Space, or the arrow keys when it
@@ -233,11 +240,15 @@ export component KeyTarget inherits FocusScope {
 }
 
 /// The connection as plain text with a dot: information, not a button.
-export component ConnectionStatus inherits HorizontalLayout {
+export component ConnectionStatus inherits Rectangle {
     in property <bool> dark: true;
     in property <int> health: 0; // as in TelemetryPill
     in property <string> text;
-    in property <color> live-accent;
+    /// Follows the name. Empty while the connection is healthy.
+    in property <string> state;
+    in property <color> ink;
+    // Always green, whatever the colour theme: an orange accent would look like a delay
+    property <color> healthy: dark ? #5ce6b1 : #008e74;
     property <color> tone: health == 3
         ? (dark ? #fda4af : #be123c)
         : health == 2
@@ -248,30 +259,88 @@ export component ConnectionStatus inherits HorizontalLayout {
         ? (dark ? #cbd5e1 : #475569)
         : health == 4
         ? (dark ? #7dd3fc : #0369a1)
-        : live-accent;
-    spacing: 6px;
-    alignment: end;
+        : healthy;
+    // Without room for both, the state stands alone: it matters more, and the line below the graph names the transport
+    property <bool> both: root.state != "" && root.width >= name-size.preferred-width + state-size.preferred-width + 18px;
+    property <string> alone: root.state == "reconnecting" ? "Reconnecting" : root.state == "disconnected" ? "Disconnected"
+        : root.state == "connecting" ? "Connecting" : root.state == "delayed" ? "Delayed" : root.state == "sampling" ? "Sampling"
+        : root.state == "paused" ? "Paused" : root.state == "offline" ? "Offline" : root.state;
+    min-width: 0px;
     accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
-    VerticalLayout {
-        alignment: center;
-        // Filled while connected, a ring otherwise: the state does not depend on colour alone.
-        Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: health <= 1 ? tone : transparent;
-            border-width: 1.6px;
-            border-color: tone;
+    accessible-label: root.text + (root.health == 0 ? ", connected" : root.state != "" ? " " + root.state : "");
+    name-size := Text { x: 0px; visible: false; text: root.text; font-size: 11px; font-weight: 600; }
+    state-size := Text { x: 0px; visible: false; text: root.state; font-size: 11px; }
+    HorizontalLayout {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        spacing: 4px;
+        alignment: end;
+        VerticalLayout {
+            alignment: center;
+            padding-right: 2px;
+            // Filled while connected, a ring otherwise: the state does not depend on colour alone.
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: health <= 1 ? tone : transparent;
+                border-width: 1.6px;
+                border-color: tone;
+            }
+        }
+        Text {
+            text: root.state != "" && !root.both ? root.alone : root.text;
+            font-size: 11px;
+            font-weight: 600;
+            color: health == 0 ? root.ink : tone;
+            vertical-alignment: center;
+            min-width: 0px;
+            overflow: elide;
+        }
+        if root.both : Text {
+            text: root.state;
+            font-size: 11px;
+            color: tone;
+            opacity: 0.82;
+            vertical-alignment: center;
         }
     }
+}
+
+/// How current the readings are: the state, and what follows it, such as the interval. The second part is shown whole or
+/// not at all: half an interval says nothing. Assistive technology always gets both.
+export component ReadingAge inherits Rectangle {
+    in property <ThemePaletteData> pal;
+    in property <string> text;
+    in property <string> note;
+    in property <length> size: 11px;
+    in property <TextHorizontalAlignment> align: center;
+    property <bool> whole: root.width >= both.preferred-width - 0.5px;
+    preferred-width: both.preferred-width;
+    min-width: 0px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: both.text;
+    both := Text { x: 0px; visible: false; text: root.text + root.note; font-size: root.size; }
     Text {
-        text: root.text;
-        font-size: 11px;
-        font-weight: 600;
-        color: tone;
-        vertical-alignment: center;
-        overflow: elide;
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        text: root.whole ? both.text : root.text; color: pal.quiet; font-size: root.size;
+        horizontal-alignment: root.align; vertical-alignment: center; overflow: elide;
+    }
+}
+
+/// What is measured, such as a charging protocol, and its values. The weight tells them apart.
+export component LeadNote inherits HorizontalLayout {
+    in property <ThemePaletteData> pal;
+    in property <string> lead;
+    in property <string> note;
+    in property <length> size: 12px;
+    alignment: start;
+    spacing: 9px;
+    if root.lead != "" : Text {
+        text: root.lead; color: pal.ink; opacity: 0.85; font-size: root.size; font-weight: 600; vertical-alignment: center;
+    }
+    Text {
+        text: root.note; color: pal.quiet; font-size: root.size; vertical-alignment: center;
+        min-width: 0px; overflow: elide;
     }
 }
 
@@ -388,9 +457,9 @@ export component NexodePortTile inherits Rectangle {
     callback clicked();
 
     private property <string> reading: health >= 2 || !port.known ? "No current reading" :
-        !port.active ? "Idle" : (port.proto == "None" || port.proto == "" ? "" : port.proto + " · ") + port.va-text;
+        !port.active ? "Idle" : (port.proto == "None" || port.proto == "" ? "" : port.proto + ", ") + port.va-text;
     accessible-role: AccessibleRole.button;
-    accessible-label: port.label + " · " + (health < 2 && port.active ? port.watts-text + " · " : "") + reading;
+    accessible-label: port.label + ", " + (health < 2 && port.active ? port.watts-text + ", " : "") + reading;
     accessible-action-default => { root.clicked(); }
     property <bool> is-lit: port.active && (health == 0 || health == 1);
     property <color> eff-accent: health == 1
@@ -591,6 +660,69 @@ component ConfirmButton inherits Rectangle {
     }
 }
 
+/// One quiet line that tells what became of something: in the look of the Bluetooth check. Wraps, never cut off.
+export component NoticeBar inherits Rectangle {
+    in property <bool> dark: true;
+    in property <ThemePaletteData> pal;
+    /// 0 good, 1 open or not sent, 2 failed
+    in property <int> tone: 1;
+    in property <string> text;
+    /// Label of what the user can do about it; empty when there is nothing
+    in property <string> action;
+    in property <string> second;
+    in property <bool> keyboard: false;
+    callback act(int);
+    callback dismiss();
+
+    vertical-stretch: 0;
+    // The whole text, however many lines it takes
+    min-height: max(30px, line.preferred-height);
+    border-radius: 8px;
+    background: tone == 0 ? (dark ? #0f241f : #ecfdf5) : tone == 1 ? (dark ? #261e12 : #fffbeb) : (dark ? #2d141b : #ffe4e6);
+    border-width: 1px;
+    border-color: tone == 0 ? (dark ? #1f5c4a : #6ee7b7) : tone == 1 ? (dark ? #78521a : #fcd34d) : (dark ? #7f1d2d : #fda4af);
+
+    line := HorizontalLayout {
+        padding-left: 10px; padding-right: 10px; padding-top: 5px; padding-bottom: 5px;
+        spacing: 8px;
+        Rectangle {
+            width: 7px;
+            Rectangle {
+                y: 5px; width: 7px; height: 7px; border-radius: 3.5px;
+                background: tone == 0 ? #10d98e : tone == 1 ? #f59e0b : #f43f5e;
+            }
+        }
+        Text {
+            horizontal-stretch: 1; min-width: 0px;
+            text: root.text;
+            font-size: 10.5px; font-weight: 500;
+            color: tone == 0 ? (dark ? #a7f3d0 : #047857) : tone == 1 ? (dark ? #fde68a : #92400e) : (dark ? #fda4af : #be123c);
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        for b[i] in [root.action, root.second, "Dismiss"] : VerticalLayout {
+            alignment: center; horizontal-stretch: 0;
+            width: b == "" ? 0px : self.preferred-width;
+            if b != "" : Rectangle {
+                height: 22px;
+                border-radius: 6px;
+                background: b-ta.has-hover ? (dark ? #2a3342 : #e2e8f0) : transparent;
+                border-width: 1px;
+                border-color: dark ? #364152 : #cbd5e1;
+                accessible-role: AccessibleRole.button;
+                accessible-label: i < 2 ? b : "Dismiss: " + root.text;
+                accessible-action-default => { if (i < 2) { root.act(i); } else { root.dismiss(); } }
+                HorizontalLayout {
+                    padding-left: 7px; padding-right: 7px;
+                    Text { text: b; font-size: 10px; font-weight: 600; color: i < 2 ? pal.ink : pal.quiet; vertical-alignment: center; }
+                }
+                b-ta := TouchArea { mouse-cursor: pointer; clicked => { if (i < 2) { root.act(i); } else { root.dismiss(); } } }
+                if root.keyboard : KeyTarget { ring: pal.ink; activated => { if (i < 2) { root.act(i); } else { root.dismiss(); } } }
+            }
+        }
+    }
+}
+
 export component ChargingModeCard inherits Rectangle {
     in property <bool> dark: true;
     in property <ThemePaletteData> pal;
@@ -601,12 +733,15 @@ export component ChargingModeCard inherits Rectangle {
     in property <string> confirm-mode-name: "";
     in property <string> mode-status-text: "Not read yet";
     in property <bool> mode-busy: false;
+    in property <string> mode-result-text;
+    in property <int> mode-result-tone: 0;
     in property <bool> mode-write-allowed: false;
     in property <bool> compact: false;
     in property <bool> keyboard: false;
     callback request-mode(int);
     callback confirm-mode-apply();
     callback cancel-mode-apply();
+    callback dismiss-mode-result();
 
     property <bool> controls-blocked: health >= 2 || !has-state || !mode-write-allowed || mode-busy;
     property <bool> show-active: has-state && health < 2;
@@ -636,7 +771,7 @@ export component ChargingModeCard inherits Rectangle {
                 text: !has-state
                     ? mode-status-text
                     : !mode-write-allowed
-                    ? "View only · Unlock in System"
+                    ? "View only (unlock in System)"
                     : mode-status-text;
                 font-size: compact ? 9.5px : 10px;
                 font-weight: 600;
@@ -649,7 +784,7 @@ export component ChargingModeCard inherits Rectangle {
                     ? (dark ? #a5b4fc : #4338ca)
                     : health == 4
                     ? (dark ? #7dd3fc : #0369a1)
-                    : mode-busy
+                    : health == 1 || mode-busy
                     ? (dark ? #fbbf24 : #b45309)
                     : pal.accent;
                 vertical-alignment: center;
@@ -734,6 +869,12 @@ export component ChargingModeCard inherits Rectangle {
                     if keyboard && !controls-blocked : KeyTarget { ring: pal.ink; activated => { root.request-mode(m.id); } }
                 }
             }
+        }
+
+        if confirm-mode < 0 && mode-result-text != "" : NoticeBar {
+            dark: root.dark; pal: root.pal; keyboard: root.keyboard;
+            tone: root.mode-result-tone; text: root.mode-result-text;
+            dismiss => { root.dismiss-mode-result(); }
         }
 
         // Two-step confirmation. The warning wraps and the card grows with it.
@@ -896,11 +1037,21 @@ export struct ChargerDisplayData {
     clock-text: string,
     date-text: string,
     caption: string, // what the picture stands for: a settings preview is not an observation
+    caption-note: string, // and what is known about the screen itself
     evidence: int, // 0 = unavailable, 1 = read back from the charger, 2 = expected or not yet confirmed
     has-state: bool,
+    illustration: bool, // the wallpaper is the app's own drawing, not the real picture
     clock-enabled: bool,
     left-aligned: bool,
     screen-off: bool,
+}
+
+/// Marks a picture as the app's own drawing. Placed in its upper left corner, where no drawing has its subject.
+export component IllustrationTag inherits Rectangle {
+    width: label.preferred-width + 10px; height: 15px;
+    border-radius: 4px; background: #0b0e13c0;
+    accessible-role: text; accessible-label: "Illustration, not the original picture";
+    label := Text { text: "Illustration"; font-size: 9.5px; color: #dbe4f0; accessible-role: none; }
 }
 
 /// Preview of the charger's 560 x 170 screen, used by Overview and Display & Night.
@@ -910,7 +1061,7 @@ export component ChargerDisplayPreview inherits VerticalLayout {
     in property <bool> show-caption: true;
     spacing: 6px;
     accessible-role: AccessibleRole.image;
-    accessible-label: "Charger display. " + display.caption;
+    accessible-label: "Charger display. " + display.caption + (display.caption-note != "" ? ". " + display.caption-note : "") + (display.illustration ? ". The wallpaper is an illustration, not the original picture" : "");
 
     bezel := Rectangle {
         height: (self.width - 12px) * 170 / 560 + 12px;
@@ -927,6 +1078,8 @@ export component ChargerDisplayPreview inherits VerticalLayout {
             clip: true;
 
             Image { width: 100%; height: 100%; source: display.image; image-fit: fill; }
+
+            if display.illustration : IllustrationTag { x: 5px; y: 5px; }
 
             if !display.has-state || display.screen-off : Text {
                 text: display.has-state ? "Expected off" : "Waiting for the charger";
@@ -977,9 +1130,17 @@ export component ChargerDisplayPreview inherits VerticalLayout {
             horizontal-stretch: 1;
             text: display.caption;
             font-size: 11px;
+            color: pal.ink;
+            opacity: 0.85;
+            vertical-alignment: center;
+            min-width: 0px;
+            overflow: elide;
+        }
+        if display.caption-note != "" : Text {
+            text: display.caption-note;
+            font-size: 10.5px;
             color: pal.quiet;
             vertical-alignment: center;
-            overflow: elide;
         }
     }
 }

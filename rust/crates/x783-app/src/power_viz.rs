@@ -30,6 +30,78 @@ pub const IDLE_WATTS: f32 = 0.05;
 /// Shared idle scale for every graph. A 1 W axis would dramatise an empty chart.
 pub const IDLE_CEILING_W: f32 = 10.0;
 
+/// Shared indigo tint for scheduled monitoring pauses (Stay Dark / Periodic sampling).
+pub(crate) const PAUSED_BAND_RGB: (u8, u8, u8) = (129, 140, 248);
+
+/// Authoritative neutral-slate visual tokens for historical missing-telemetry spans across
+/// Overview (Line, Pixel, Bars), Flyout (Pixel Current, Oscilloscope, Minimal), Appearance
+/// previews and the transport history strip.
+///
+/// Active delayed/stale warnings remain amber and active connection failures remain rose/red;
+/// historical missing-telemetry regions stay neutral so they never dominate the graph or clash
+/// with colour palettes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MissingTelemetryTokens {
+    pub fill_rgb: (u8, u8, u8),
+    pub fill_alpha: f32,
+    pub ongoing_fill_alpha: f32,
+    pub hatch_rgb: (u8, u8, u8),
+    pub hatch_alpha: f32,
+    pub dash_rgb: (u8, u8, u8),
+    pub dash_alpha: f32,
+    pub ongoing_dash_alpha: f32,
+    pub strip_fill_rgb: (u8, u8, u8),
+    pub strip_fill_alpha: f32,
+    pub strip_hatch_rgb: (u8, u8, u8),
+    pub strip_hatch_alpha: f32,
+    pub pixel_rgb: (u8, u8, u8),
+    pub pixel_base_alpha: f32,
+    pub pixel_hatch_hi_alpha: f32,
+    pub pixel_hatch_lo_alpha: f32,
+}
+
+pub(crate) fn missing_telemetry_tokens(dark: bool) -> MissingTelemetryTokens {
+    if dark {
+        MissingTelemetryTokens {
+            fill_rgb: (88, 100, 116),
+            fill_alpha: 0.13,
+            ongoing_fill_alpha: 0.16,
+            hatch_rgb: (138, 152, 170),
+            hatch_alpha: 0.17,
+            dash_rgb: (148, 163, 184),
+            dash_alpha: 0.58,
+            ongoing_dash_alpha: 0.66,
+            strip_fill_rgb: (49, 57, 68),
+            strip_fill_alpha: 0.45,
+            strip_hatch_rgb: (129, 141, 156),
+            strip_hatch_alpha: 0.34,
+            pixel_rgb: (138, 152, 170),
+            pixel_base_alpha: 0.60,
+            pixel_hatch_hi_alpha: 0.24,
+            pixel_hatch_lo_alpha: 0.10,
+        }
+    } else {
+        MissingTelemetryTokens {
+            fill_rgb: (110, 123, 138),
+            fill_alpha: 0.11,
+            ongoing_fill_alpha: 0.14,
+            hatch_rgb: (100, 114, 130),
+            hatch_alpha: 0.16,
+            dash_rgb: (100, 116, 139),
+            dash_alpha: 0.54,
+            ongoing_dash_alpha: 0.62,
+            strip_fill_rgb: (215, 222, 229),
+            strip_fill_alpha: 0.55,
+            strip_hatch_rgb: (110, 123, 138),
+            strip_hatch_alpha: 0.38,
+            pixel_rgb: (100, 114, 130),
+            pixel_base_alpha: 0.56,
+            pixel_hatch_hi_alpha: 0.22,
+            pixel_hatch_lo_alpha: 0.09,
+        }
+    }
+}
+
 /// Format a watt scale label cleanly (`1 W`, `2.5 W`, `17.5 W`, `35 W`, `300 W`).
 pub fn format_watt_scale(watts: f32) -> String {
     let w = watts.max(0.0);
@@ -151,6 +223,8 @@ pub struct PowerVizInput<'a> {
     pub window_end: f64,
     /// Explicit planned Stay Dark intervals `(start_ts, end_ts)` in epoch seconds.
     pub planned_gaps: &'a [(f64, f64)],
+    /// The reading just before the range, so that a gap does not lose its shading while it leaves the graph.
+    pub before: Option<(f64, x783_core::history::Acquisition)>,
     /// Drawn below the historical styles; the two gauges have no time axis.
     pub transport: Option<&'a transport::TransportHistory>,
     pub inspected_port: Option<usize>,
@@ -469,13 +543,7 @@ pub fn detect_latest_power_event(samples: &[ChartSample]) -> Option<(usize, f64,
                     }
                 })
                 .collect();
-            let when = if curr.age_label == "now" {
-                "Just now".to_string()
-            } else {
-                let clean = curr.age_label.trim_start_matches('-');
-                format!("{clean} ago")
-            };
-            return Some((i, curr.timestamp, format!("{when}  ·  {}", parts.join("   "))));
+            return Some((i, curr.timestamp, parts.join(", ")));
         }
     }
     None

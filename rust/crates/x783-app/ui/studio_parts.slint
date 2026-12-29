@@ -60,6 +60,8 @@ export component Card inherits Rectangle {
     /// What applies to the card as a whole, on the right of its title
     in property <string> state;
     in property <color> state-ink: pal.quiet;
+    /// A quiet label beside the title
+    in property <string> tag;
     /// The card is higher than its content
     in property <bool> fill;
     /// Room between the rows, for a page with height to spare
@@ -80,6 +82,13 @@ export component Card inherits Rectangle {
                     Glyph { width: 17px; height: 17px; glyph: root.glyph; ink: pal.accent; }
                 }
                 Text { text: root.title; font-size: 13.5px; font-weight: 600; color: pal.ink; vertical-alignment: center; }
+                if root.tag != "" : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: tag-text.preferred-width + 12px; height: 16px; border-radius: 4px; background: pal.track;
+                        tag-text := Text { text: root.tag; font-size: 10px; color: pal.ink; opacity: 0.85; }
+                    }
+                }
                 if root.state != "" : Text {
                     horizontal-stretch: 1; min-width: 0px; overflow: elide;
                     text: root.state; font-size: 11.5px; color: root.state-ink;
@@ -149,6 +158,22 @@ export component Choices inherits Rectangle {
         ring: pal.ink; steps: true; ring-radius: 9px;
         accessible-role: AccessibleRole.groupbox; accessible-label: root.label;
         step(d) => { root.chosen(mod(root.selected + d + root.names.length, root.names.length)); }
+    }
+}
+
+/// When a graph shows its transport history. The values are those of `TransportDisplay`.
+export component HistoryChoices inherits VerticalLayout {
+    in property <ThemePaletteData> pal;
+    in property <int> selected;
+    callback chosen(int);
+    spacing: 6px;
+    Choices {
+        pal: root.pal; label: "Transport history"; names: ["Only when the connection changes"];
+        selected: root.selected; chosen(i) => { root.chosen(0); }
+    }
+    Choices {
+        pal: root.pal; label: "Transport history"; names: ["Always show", "Never show"];
+        selected: root.selected - 1; chosen(i) => { root.chosen(i + 1); }
     }
 }
 

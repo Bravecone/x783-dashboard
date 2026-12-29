@@ -49,6 +49,8 @@ windows-sys.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
+winresource.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 tempfile.workspace = true

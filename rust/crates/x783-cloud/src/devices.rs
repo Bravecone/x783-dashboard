@@ -314,6 +314,37 @@ pub fn account_chargers(devices: &[Value]) -> Vec<AccountChargerEntry> {
     out
 }
 
+/// Entries of a registration that did not finish, for example after a wrong Wi-Fi password: UGREEN has no Cloud
+/// identifier for them, so they cannot be monitored. They only have to be seen, because they block the next
+/// registration until they are removed.
+pub fn unfinished_chargers(devices: &[Value]) -> Vec<AccountChargerEntry> {
+    devices
+        .iter()
+        .filter(|d| is_x783_record(d) && record_iot_id(d).is_empty() && !record_device_code(d).is_empty())
+        .map(|rec| AccountChargerEntry {
+            address: extract_macs(rec).first().map(|m| format_colon_mac(m)).unwrap_or_default(),
+            iot_id: String::new(),
+            name: record_name(rec),
+            device_code: record_device_code(rec),
+            online: None,
+        })
+        .collect()
+}
+
+/// Everything the owner can remove from the account.
+pub fn listed_chargers(devices: &[Value]) -> Vec<AccountChargerEntry> {
+    let mut all = account_chargers(devices);
+    all.extend(unfinished_chargers(devices));
+    all
+}
+
+impl AccountChargerEntry {
+    /// Registered to the end. Only such a charger can be monitored through the Cloud.
+    pub fn is_finished(&self) -> bool {
+        !self.iot_id.is_empty()
+    }
+}
+
 /// Classify account device inventory against an optional configured BLE address.
 pub fn classify_account(devices: &[Value], configured_address: &str) -> AccountClassification {
     if devices.is_empty() {

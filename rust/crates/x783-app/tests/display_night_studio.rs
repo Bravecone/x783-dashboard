@@ -182,7 +182,7 @@ impl Bench {
 }
 
 fn titles(m: ModelRc<x783_app::PlannedData>) -> Vec<String> {
-    m.iter().map(|p| p.title.to_string()).collect()
+    m.iter().map(|p| format!("{} {}", p.when, p.title)).collect()
 }
 
 #[test]
@@ -204,12 +204,12 @@ fn the_page_shows_what_the_charger_reported_and_what_is_planned() {
     assert_eq!(p.get_brightness_note().as_str(), "A manual change lasts until the next scheduled level at 18:00.");
     assert_eq!(
         titles(p.get_coming()),
-        ["18:00 · Brightness 40%", "22:30 · Screen off", "06:30 tomorrow · Brightness 20%", "09:00 tomorrow · Brightness 60%"]
+        ["18:00 Brightness 40%", "22:30 Screen off", "06:30 tomorrow Brightness 20%", "09:00 tomorrow Brightness 60%"]
     );
     let details: Vec<String> = p.get_coming().iter().map(|r| r.detail.to_string()).collect();
     assert_eq!(details[2], "Restore the clock and 5-minute timeout.");
-    assert_eq!(b.win.get_next_display_change().as_str(), "Brightness 40% · 18:00");
-    assert_eq!(b.win.get_night_summary().as_str(), "Screen off · readings pause");
+    assert_eq!(b.win.get_next_display_change().as_str(), "Brightness 40% at 18:00");
+    assert_eq!(b.win.get_night_summary().as_str(), "Screen off, readings pause");
 
     // Two names for one thing would be two things: page, Overview and rail use the same
     b.ctrl.borrow_mut().set_night_mode(night::MODE_CLOCK);
@@ -396,7 +396,7 @@ fn entries_are_dragged_in_the_graph() {
     b.open(SCHEDULE);
     b.win.invoke_toggle_pref("schedule".into());
     b.wait(5.0);
-    // Find the ring of 12:00 · 100%: the only place where pressing and moving changes row 2
+    // Find the ring of 12:00 at 100%: the only place where pressing and moving changes row 2
     let mut at = None;
     'search: for y in (90..240).step_by(6) {
         for x in (620..1000).step_by(8) {
@@ -525,7 +525,7 @@ fn the_night_window_is_saved_when_it_makes_sense() {
     b.page().invoke_set_night_choice(2);
     b.settle();
     assert_eq!(b.page().get_window_length().as_str(), "8-hour window");
-    assert_eq!(titles(b.page().get_tonight()), ["22:30 · Pause readings", "Around 22:31 · Expected dark", "06:30 · Resume readings"]);
+    assert_eq!(titles(b.page().get_tonight()), ["22:30 Pause readings", "Around 22:31 Expected dark", "06:30 Resume readings"]);
     assert!(b.page().get_sample_estimate().ends_with("48 minutes across 48 samples."), "{}", b.page().get_sample_estimate());
 
     b.page().invoke_set_window("22:30".into(), "2230".into());
@@ -547,10 +547,10 @@ fn the_night_window_is_saved_when_it_makes_sense() {
     let (samples, lit) = sampling_estimate(7.75 * 3600.0, 30);
     assert_eq!((samples, lit), (15, 900.0));
     assert!(b.page().get_sample_estimate().ends_with("15 minutes across 15 samples."));
-    assert_eq!(titles(b.page().get_tonight())[1], "Around 23:16 · Dark between samples");
+    assert_eq!(titles(b.page().get_tonight())[1], "Around 23:16 Dark between samples");
     b.win.invoke_set_night_policy("continuous".into());
     b.settle();
-    assert_eq!(titles(b.page().get_tonight()), ["23:15 · Screen off", "Around 23:16 · May stay lit", "07:00 · Night ends"]);
+    assert_eq!(titles(b.page().get_tonight()), ["23:15 Screen off", "Around 23:16 May stay lit", "07:00 Night ends"]);
 }
 
 #[test]
@@ -626,6 +626,42 @@ fn wallpapers_have_names_states_and_pictures_only_while_they_are_shown() {
 }
 
 #[test]
+fn an_illustration_is_named_as_one_until_the_original_is_on_this_pc() {
+    let mut b = Bench::new(Scenario::MultiPort);
+    b.open(WALLPAPERS);
+    let marked = |b: &Bench| b.page().get_built_in().iter().map(|w| w.illustration).collect::<Vec<_>>();
+    assert_eq!(marked(&b), [true; 4]);
+    assert!(b.page().get_all_illustrated(), "one label for the gallery");
+    assert!(b.page().get_active().illustration && b.win.get_charger_display().illustration);
+    assert!(b.page().get_illustration_note().contains("own drawing"));
+
+    // Portrait, as UGREEN stores them, in the folder that this app and the Python version share
+    let dir = b.ctrl.borrow().paths.shared_lock_dir.join("wallpapers").join("030002");
+    std::fs::create_dir_all(&dir).unwrap();
+    let picture = |id: &str, red: u8| {
+        image::RgbImage::from_pixel(170, 560, image::Rgb([red, 20, 30])).save(dir.join(format!("{id}.jpg"))).unwrap();
+    };
+    picture("1D451E", 200);
+    b.open(DISPLAY);
+    b.open(WALLPAPERS);
+    assert_eq!(marked(&b), [true, true, false, true], "only the one that is there");
+    assert!(!b.page().get_all_illustrated(), "each illustration has its own label beside an original");
+    assert!(!b.page().get_illustration_note().is_empty());
+    let shown = b.page().get_built_in().row_data(2).unwrap().picture.to_rgba8().unwrap();
+    assert!(shown.width() > shown.height() && shown.as_slice()[0].r > 180, "the original, turned to the screen");
+
+    for (id, red) in [("FCA4BD", 90), ("31F207", 91), ("C41073", 92)] {
+        picture(id, red);
+    }
+    b.open(DISPLAY);
+    b.open(WALLPAPERS);
+    assert_eq!(marked(&b), [false; 4]);
+    assert!(!b.page().get_all_illustrated());
+    assert!(b.page().get_illustration_note().is_empty() && !b.page().get_active().illustration);
+    assert!(!b.win.get_charger_display().illustration);
+}
+
+#[test]
 fn the_keyboard_reaches_every_section_and_its_controls() {
     let mut b = Bench::new(Scenario::MultiPort);
     // Tab until the arrow keys change the section
@@ -669,5 +705,21 @@ fn an_open_page_stays_as_it_is_without_a_change() {
             b.ctrl.borrow_mut().sync_dashboard(&b.win);
         }
         assert!(b.page().get_entries() == rows && b.page().get_coming() == coming && b.page().get_built_in() == tiles);
+    }
+}
+
+/// A drawing is a picture for this screen only: no file, no upload, and the choice of a built-in wallpaper sends its id.
+#[test]
+fn illustrations_never_leave_the_app() {
+    let mut b = Bench::new(Scenario::MultiPort);
+    b.open(WALLPAPERS);
+    b.ctrl.borrow_mut().select_wallpaper("1D451E");
+    b.wait(5.0);
+    let c = b.ctrl.borrow();
+    assert_eq!(c.active_wallpaper_id, "1D451E");
+    assert!(c.wp_prepared.is_none(), "nothing is prepared for an upload");
+    assert_eq!(c.wp_upload_state, x783_app::state::WallpaperUploadState::Empty);
+    for dir in [&c.paths.local_dir, &c.paths.shared_lock_dir] {
+        assert!(!dir.join("wallpapers").exists(), "no file is written");
     }
 }

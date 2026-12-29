@@ -447,7 +447,11 @@ impl Onboarding {
         )
         .await
         .map_err(|_| OnboardingError::onboarding("operation_timed_out"))??;
-        require_success(&lic_reply)?;
+        // The value is kept: a charger without internet answers with an error although it keeps the licence
+        require_success(&lic_reply).map_err(|mut e| {
+            e.detail = format!("licence answer {}", hex::encode(&lic_reply[..lic_reply.len().min(8)]));
+            e
+        })?;
         if self.options.journal_device_writes {
             self.account
                 .journal

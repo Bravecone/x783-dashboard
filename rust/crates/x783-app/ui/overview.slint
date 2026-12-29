@@ -1,4 +1,4 @@
-import { KeyTarget, ThemePaletteData, TransportLabelData, TransportMarkData } from "common.slint";
+import { KeyTarget, LeadNote, ThemePaletteData, TransportLabelData, TransportMarkData } from "common.slint";
 
 // The graph bitmap has an 8px gutter for the full endpoint and its halo.
 // Keep labels, the cursor and the tooltip native so moving a pointer never repaints the trace.
@@ -18,6 +18,8 @@ export component PowerPlot inherits Rectangle {
     in property <length> event-lift: 28px;
     /// Transport history: which transport supplied the readings, on the time axis of the graph.
     in property <bool> show-strip: false;
+    /// Keep its place free while it is not shown, so the times stay where they are when it appears.
+    in property <bool> strip-room: root.show-strip;
     in property <image> strip;
     in property <[TransportLabelData]> strip-labels;
     in property <[TransportMarkData]> strip-marks;
@@ -50,7 +52,7 @@ export component PowerPlot inherits Rectangle {
     for stamp[i] in times : Text {
         text: stamp;
         x: 8px + root.span*i/max(1, root.times.length - 1) - (i == 0 ? 0px : i == root.times.length - 1 ? 60px : 30px);
-        y: root.height + (root.show-strip ? 12px : 1px); width: 60px;
+        y: root.height + (root.strip-room ? 12px : 1px); width: 60px;
         horizontal-alignment: i == 0 ? left : i == root.times.length - 1 ? right : center;
         color: pal.quiet; font-size: 11.5px;
     }
@@ -255,17 +257,31 @@ export component FactRow inherits Rectangle {
     in property <string> value;
     /// Slightly larger type for a wide column.
     in property <bool> large;
+    /// Share of the period the value covers, drawn as a small bar before it. Negative: no bar.
+    in property <float> share: -1;
+    in property <string> spoken: root.value;
     min-height: 18px;
     preferred-height: 18px;
     max-height: 36px;
     vertical-stretch: 1;
     accessible-role: AccessibleRole.text;
-    accessible-label: label + ": " + value;
+    accessible-label: label + ": " + spoken;
     HorizontalLayout {
         spacing: 8px;
         Text { text: root.label; font-size: root.large ? 13px : 12px; color: pal.quiet; vertical-alignment: center; }
+        if root.share >= 0 : Rectangle {
+            horizontal-stretch: 1;
+            Rectangle {
+                x: parent.width - self.width; width: min(parent.width, 54px); height: 4px; border-radius: 2px; background: pal.track;
+                Rectangle {
+                    x: 0px; width: parent.width * clamp(root.share, 0, 1); height: 4px; border-radius: 2px; background: pal.accent;
+                }
+            }
+        }
         Text {
-            horizontal-stretch: 1; min-width: 0px;
+            horizontal-stretch: root.share >= 0 ? 0 : 1;
+            // Beside a bar it is wide enough for every value, so the bar does not move
+            min-width: root.share < 0 ? 0px : max(self.preferred-width, root.large ? 76px : 70px);
             text: root.value; font-size: root.large ? 13px : 12px; font-weight: 500; color: pal.ink;
             horizontal-alignment: right; vertical-alignment: center; overflow: elide;
         }
@@ -278,6 +294,8 @@ export component PowerReadout inherits HorizontalLayout {
     in property <string> number;
     in property <bool> has-unit;
     in property <color> unit-colour;
+    /// What the note measures, such as the charging protocol.
+    in property <string> lead;
     in property <string> note;
     in property <string> average;
     in property <string> peak;
@@ -300,9 +318,9 @@ export component PowerReadout inherits HorizontalLayout {
                 vertical-alignment: center;
             }
         }
-        Text {
+        LeadNote {
             x: 0px; y: root.height - 24px; height: 20px; width: parent.width;
-            text: root.note; color: pal.quiet; font-size: 13px;
+            pal: root.pal; lead: root.lead; note: root.note; size: 13px;
         }
     }
     for stat in [{key:"Average",val:root.average},{key:"Peak",val:root.peak}] : VerticalLayout {

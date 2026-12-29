@@ -101,6 +101,11 @@ impl AppController {
         studio.set_tray_states(ModelRc::default());
     }
 
+    /// The history of the example, when the chosen setting would show it.
+    fn example_history(&self, data: &ExampleData) -> Option<TransportHistory> {
+        data.transport_history().shown_by(self.appearance.overview_history)
+    }
+
     fn overview_preview(&self, data: &ExampleData, drawn: &Drawn) -> OverviewPreviewData {
         let (port, health) = (drawn.port, data.example.health());
         let pal = self.overview_palette_in(drawn.dark);
@@ -111,10 +116,11 @@ impl AppController {
         );
         let (w, h) = drawn.sizes[0];
         let axis = w - 16.0;
-        let transport = self.appearance.overview_transport.then(|| data.transport_history());
+        let transport = self.example_history(data);
         let chart = self.example_chart(data, port, self.appearance.overview_style, &pal, (w, h, drawn.scale));
         let stats = window.stats(port);
         let (average, peak) = Self::range_texts(&stats);
+        let (lead, note) = Self::reading_note(health, port, no_reading(health).then_some(cap), &tiles, active, false);
         OverviewPreviewData {
             pal: Self::palette_data(&pal, health, port),
             health: health as i32,
@@ -122,13 +128,15 @@ impl AppController {
             accent: ResolvedPalette::slint_color(port.map_or(pal.accent, |p| pal.ports[p])),
             watts: number.into(),
             has_unit,
-            note: Self::overview_note(health, port, no_reading(health).then_some(cap), &tiles, active).into(),
+            lead,
+            note,
+            strip_shown: transport.is_some(),
             average,
             peak,
             trace: chart.image,
             ticks: ModelRc::new(VecModel::from(Self::spaced_labels(chart.labels, h))),
             times: ModelRc::new(VecModel::from(chart.times)),
-            message: Self::range_message(&stats, health).into(),
+            message: crate::power_viz::overview::graph_empty_message(&window, port, None, health).into(),
             strip: transport.as_ref().map(|t| t.strip(w, 8.0, drawn.scale, &pal)).unwrap_or_default(),
             strip_labels: model(transport.as_ref().map(|t| Self::label_rows(t, axis)).unwrap_or_default()),
             strip_marks: model(transport.as_ref().map(|t| Self::mark_rows(t, axis, None, pal.dark)).unwrap_or_default()),
@@ -160,13 +168,18 @@ impl AppController {
         let (out, strip) = self.example_viz(data, style, port, &pal, (w, h, drawn.scale));
         let strip = strip.zip(out.axis);
         let whole = data.window().stats(None);
-        let summary = match port {
+        let (summary_lead, summary) = match port {
             Some(p) => Self::port_summary(&tiles[p], no_reading(health)),
-            None if health == UiHealth::Paused => PAUSED_REASON.into(),
-            None => format!("Peak {:.1} W · Session {:.2} Wh", whole.peak.unwrap_or(0.0), whole.watt_seconds / 3600.0),
+            None if health == UiHealth::Paused => (String::new(), PAUSED_REASON.into()),
+            None => (
+                format!("Peak {:.1} W in the last hour", whole.peak.unwrap_or(0.0)),
+                format!("Session {:.2} Wh", whole.watt_seconds / 3600.0),
+            ),
         };
-        let poll = data.samples.last().map_or(5.0, |s| s.acquired.poll_s);
-        let clock = |at: f64, _: f64| overview::time_label(at, false);
+        let (age, age_note) =
+            Self::reading_age(health, &data.samples, data.end, &|at| overview::time_label(at, false));
+        let (lead, note) = Self::reading_note(health, port, no_reading(health).then_some(cap), &tiles, active, true);
+        let (connection, connection_state) = data.example.connection();
         FlyoutPreviewData {
             pal: Self::palette_data(&pal, health, port),
             health: health as i32,
@@ -178,10 +191,18 @@ impl AppController {
             unit_accent: port.map_or_else(|| ResolvedPalette::slint_color(pal.accent), |p| tiles[p].accent),
             load: load.into(),
             free: free.into(),
-            note: Self::hero_note(health, port, no_reading(health).then_some(cap), &tiles, active).into(),
-            connection: data.example.connection().into(),
-            age: Self::reading_age(health, &data.samples, data.end, poll, &clock),
-            message: Self::flyout_graph_message(style, port, health, &data.samples),
+            lead,
+            note,
+            connection: connection.into(),
+            connection_state: connection_state.into(),
+            age: age.into(),
+            age_note: age_note.into(),
+            message: if style.supports_history_scrub() {
+                crate::power_viz::overview::graph_empty_message(&data.window(), port, None, health).into()
+            } else {
+                SharedString::new()
+            },
+            summary_lead: summary_lead.into(),
             summary: summary.into(),
             ports: model(tiles),
             strip: strip.is_some(),
@@ -248,7 +269,7 @@ impl AppController {
         size: (f32, f32, f32),
     ) -> overview::Chart {
         let window = data.window();
-        let transport = self.appearance.overview_transport.then(|| data.transport_history());
+        let transport = self.example_history(data);
         overview::render(
             &window,
             port,
@@ -280,8 +301,10 @@ impl AppController {
         // A scale of its own: the one of the real Flyout remembers what it showed before
         let mode = self.appearance.y_scale_mode;
         let (y_max, ..) = AdaptiveScaleTracker::default().update(peak, port, mode, true);
-        let transport =
-            (self.appearance.flyout_transport && style.supports_history_scrub()).then(|| data.transport_history());
+        let transport = style
+            .supports_history_scrub()
+            .then(|| data.transport_history())
+            .and_then(|t| t.shown_by(self.appearance.flyout_history));
         let out = render_power_viz(&PowerVizInput {
             style,
             palette,
@@ -291,6 +314,7 @@ impl AppController {
             window_start: data.start,
             window_end: data.end,
             planned_gaps: &data.gaps,
+            before: None,
             transport: transport.as_ref(),
             inspected_port: port,
             y_scale_mode: mode,
@@ -332,7 +356,7 @@ impl AppController {
                 self.appearance.reset_port_colours();
                 self.appearance_feedback = "All port colours are back to their defaults.".into();
             }
-            3 => self.appearance.custom_accent.clear(),
+            3 => self.appearance.reset_accent(),
             4 => self.appearance.reset_all(),
             _ => {
                 let Some(p) = usize::try_from(part - 5).ok().filter(|p| *p < PORT_COUNT) else { return false };

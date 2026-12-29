@@ -63,12 +63,22 @@ impl AppController {
         if !self.telemetry.status_detail.is_empty() {
             r.row("Detail", &self.telemetry.status_detail);
         }
+        r.row("Last change", self.last_change_text(true).unwrap_or_else(|| "none since the start".into()));
+        let (state, since) = self.connection_problem().unwrap_or_else(|| ("none".into(), String::new()));
+        r.row("Interruption", if since.is_empty() { state } else { format!("{state}{since}") });
         r.row("Auto-connect", yes_no(self.settings.auto_connect));
         if self.is_cloud_mode() {
             r.row("Cloud session", if self.transport.as_backend().has_session() { "stored" } else { "none" });
             if let Some(h) = self.cloud_health() {
                 r.row("Sign-in needed", yes_no(h.signin_required));
                 r.row("Problem", h.problem.map_or_else(|| "none".into(), |p| p.kind));
+            }
+            if !self.ble_check.diag_text.is_empty() {
+                let detail = match self.ble_check.completed_at {
+                    Some(t) => format!("{} ({})", self.ble_check.diag_text, age(Some(t), now)),
+                    None => self.ble_check.diag_text.clone(),
+                };
+                r.row("Bluetooth check", detail);
             }
         } else {
             r.row("Signal", self.ble_rssi.map_or_else(|| "unknown".into(), |v| format!("{v} dBm")));
@@ -131,7 +141,7 @@ impl AppController {
         r.row("Measured time", format!("{} ({:.0} %)", x783_core::port_state::format_duration(stats.seconds), stats.seconds / 36.0));
         let paused: f64 = gaps.iter().map(|&(a, b)| (b.min(end) - a.max(end - 3600.0)).max(0.0)).sum();
         r.row("Planned pauses", x783_core::port_state::format_duration(paused));
-        r.row("Open sessions", self.peak_and_session_text());
+        r.row("Open sessions", { let (peak, session) = self.peak_and_session(); format!("{peak}, {}", lower_first(&session)) });
         r.row("CSV logging", if self.telemetry.csv.is_some() { "on" } else { "off" });
 
         r.section("Recent errors");

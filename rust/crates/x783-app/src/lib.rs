@@ -15,5 +15,7 @@ pub mod selftest;
 pub mod setup;
 #[cfg(simulator)]
 pub mod sim;
+pub mod startup;
 pub mod state;
+pub mod wallpaper_art;
 pub mod win_platform;

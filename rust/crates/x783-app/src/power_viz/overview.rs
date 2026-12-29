@@ -2,6 +2,7 @@
 use super::*;
 use crate::appearance::OverviewStyle;
 use jiff::{Timestamp, tz::TimeZone};
+use tiny_skia::{BlendMode, PixmapPaint};
 use x783_core::history::{Acquisition, measured, paused_from};
 
 pub struct Window<'a> {
@@ -26,6 +27,42 @@ impl Window<'_> {
 
     pub(crate) fn continuous(&self, a: &ChartSample, b: &ChartSample) -> bool {
         !a.planned_gap && !b.planned_gap && self.contiguous(a.timestamp, a.acquired, b.timestamp)
+    }
+
+    /// Stretches in which readings are missing although nobody suspended them, whether or not the transport history is
+    /// shown. `before` is the reading just before the range; `late` whether the next reading is overdue already.
+    pub(super) fn interruptions(&self, before: Option<(f64, Acquisition)>, late: bool) -> Vec<(f64, f64)> {
+        let mut out = Vec::new();
+        let mut add = |from: f64, how: Acquisition, to: f64, overdue: bool| {
+            if self.contiguous(from, how, to) && !overdue {
+                return;
+            }
+            // What a pause covers is no interruption, nor is the usual wait before and after it
+            let least = if self.gaps.iter().any(|g| g.0 < to && g.1 > from) { how.gap_limit_s() } else { 0. };
+            let mut at = from;
+            let mut paused: Vec<_> = self.gaps.iter().copied().filter(|g| g.0 < to && g.1 > from).collect();
+            paused.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for (a, b) in paused.into_iter().chain([(to, to)]) {
+                if a - at > least {
+                    out.push((at.max(self.start), a.min(self.end)));
+                }
+                at = at.max(b);
+            }
+        };
+        let mut previous = before;
+        for s in self.samples {
+            if let Some((ts, how)) = previous
+                && !s.planned_gap
+            {
+                add(ts, how, s.timestamp, false);
+            }
+            previous = (!s.planned_gap).then_some((s.timestamp, s.acquired));
+        }
+        if let Some((ts, how)) = previous {
+            add(ts, how, self.end, late);
+        }
+        out.retain(|(a, b)| b > a);
+        out
     }
 
     pub fn stats(&self, port: Option<usize>) -> Stats {
@@ -55,6 +92,52 @@ impl Window<'_> {
             previous = Some((timestamp, watts, acquired));
         }
         out
+    }
+
+    /// Whether the range contains any planned monitoring pause or unplanned interruption.
+    pub(crate) fn has_missing_or_paused(&self, before: Option<(f64, Acquisition)>, late: bool) -> bool {
+        let has_planned = self.gaps.iter().any(|&(a, b)| b > self.start && a < self.end)
+            || self.samples.iter().any(|s| s.planned_gap);
+        has_planned || !self.interruptions(before, late).is_empty()
+    }
+}
+
+/// Shared empty-state overlay text for Overview, Flyout history styles, and Appearance previews.
+///
+/// Uses the protocol's exact non-zero semantics (`watts > 0.0` is positive power; `0.0` is zero)
+/// so valid measured low power is never silently classified as zero, and suppresses "No power
+/// drawn" whenever current telemetry is unavailable, delayed, paused, connecting, or incomplete
+/// due to historical gaps in the visible range.
+pub fn graph_empty_message(
+    window: &Window<'_>,
+    port: Option<usize>,
+    before: Option<(f64, Acquisition)>,
+    health: UiHealth,
+) -> &'static str {
+    let peak = window
+        .samples
+        .iter()
+        .filter(|s| !s.planned_gap)
+        .map(|s| sample_value(s, port))
+        .fold(None::<f32>, |acc, w| Some(acc.map_or(w, |m| m.max(w))));
+    if peak.is_some_and(|w| w > 0.0) {
+        return "";
+    }
+    match health {
+        UiHealth::Stale => "Readings delayed",
+        UiHealth::Paused => "Readings paused",
+        UiHealth::Unavailable | UiHealth::Disconnected => "Readings unavailable",
+        UiHealth::Connecting => "Waiting for readings",
+        UiHealth::Live => match peak {
+            None => "Waiting for readings",
+            Some(_) => {
+                if window.has_missing_or_paused(before, false) {
+                    ""
+                } else {
+                    "No power drawn"
+                }
+            }
+        },
     }
 }
 
@@ -215,6 +298,8 @@ struct Cadence {
     typical: f64,
     /// 90th percentile: bins this wide are not left empty by ordinary jitter.
     upper: f64,
+    /// Otherwise both are the interval that was asked for.
+    measured: bool,
 }
 
 /// Spacing per way of acquisition. Real Cloud cycles take 12-16 s at a polling interval of 10 s, so
@@ -249,22 +334,122 @@ fn cadences(samples: &[ChartSample]) -> Vec<Cadence> {
             let poll = acquired.poll_s.max(0.5);
             let n = intervals.len();
             if n == 0 {
-                return Cadence { acquired, typical: poll, upper: poll };
+                return Cadence { acquired, typical: poll, upper: poll, measured: false };
             }
             let mut rank = |i: usize| *intervals.select_nth_unstable_by(i, f64::total_cmp).1;
             Cadence {
                 acquired,
                 typical: rank(n / 2),
                 upper: rank(((n as f64 * 0.90).floor() as usize).min(n - 1)).max(poll),
+                measured: true,
             }
         })
         .collect()
 }
 
-/// Typical interval of the readings acquired like the latest one.
+/// Typical interval of the readings acquired like the latest one. `None` until two of them have followed each other:
+/// what was asked for is not what was measured.
 pub fn observed_cadence(samples: &[ChartSample]) -> Option<f64> {
     let latest = samples.iter().rev().find(|s| !s.planned_gap)?.acquired;
-    cadences(samples).iter().find(|c| c.acquired == latest).map(|c| c.typical)
+    cadences(samples).iter().find(|c| c.acquired == latest && c.measured).map(|c| c.typical)
+}
+
+/// Draw a restrained 45-degree diagonal hatch clipped strictly to `[x0, x1] × [top_y, bottom_y]`.
+/// Echoes the transport history strip's missing-data texture without visually dominating the graph.
+#[allow(clippy::too_many_arguments)]
+fn draw_diagonal_hatch(
+    pm: &mut Pixmap,
+    x0: f32,
+    x1: f32,
+    top_y: f32,
+    bottom_y: f32,
+    s: f32,
+    rgb: (u8, u8, u8),
+    alpha: f32,
+) {
+    let w = x1 - x0;
+    let h = bottom_y - top_y;
+    if w < 3.0 * s || h < 4.0 * s {
+        return;
+    }
+    let step = (8.5 * s).max(6.0);
+    // Lines have slope -1: x + y = c, sweeping c across [x0 + top_y, x1 + bottom_y].
+    // Align c to world-space grid so adjacent or scrolling bands never shimmer.
+    let c_min = x0 + top_y;
+    let c_max = x1 + bottom_y;
+    let mut c = (c_min / step).ceil() * step;
+    let mut pb = PathBuilder::new();
+    while c < c_max {
+        // Clip line y = c - x to x in [x0, x1] and y in [top_y, bottom_y].
+        let xa = x0.max(c - bottom_y);
+        let xb = x1.min(c - top_y);
+        if xb - xa > 0.5 {
+            pb.move_to(xa, c - xa);
+            pb.line_to(xb, c - xb);
+        }
+        c += step;
+    }
+    if let Some(path) = pb.finish() {
+        pm.stroke_path(
+            &path,
+            &solid(rgb, alpha),
+            &Stroke {
+                width: (1.0 * s).max(1.0),
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// Render a neutral-slate historical missing-telemetry band (shared across Overview & Flyout).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_missing_band(
+    pm: &mut Pixmap,
+    x0: f32,
+    x1: f32,
+    top_y: f32,
+    bottom_y: f32,
+    s: f32,
+    dark: bool,
+    ongoing: bool,
+) {
+    let w = x1 - x0;
+    if w < 1.5 * s {
+        return;
+    }
+    let tok = missing_telemetry_tokens(dark);
+    let fill_alpha = if ongoing { tok.ongoing_fill_alpha } else { tok.fill_alpha };
+    let dash_alpha = if ongoing { tok.ongoing_dash_alpha } else { tok.dash_alpha };
+    let identity = Transform::identity();
+    if let Some(rect) = Rect::from_xywh(x0, top_y, w, (bottom_y - top_y).max(1.0)) {
+        pm.fill_rect(rect, &solid(tok.fill_rgb, fill_alpha), identity, None);
+    }
+    draw_diagonal_hatch(pm, x0, x1, top_y, bottom_y, s, tok.hatch_rgb, tok.hatch_alpha);
+    // Crisp neutral-slate dashed baseline marker so missing regions never look like genuine 0.0 W.
+    let mut dash = PathBuilder::new();
+    let mut at = x0 + 2.0 * s;
+    let dash_len = 3.5 * s;
+    let step = 7.0 * s;
+    let base_y = bottom_y - 1.0 * s;
+    while at < x1 - 1.0 * s {
+        dash.move_to(at, base_y);
+        dash.line_to((at + dash_len).min(x1 - 1.0 * s), base_y);
+        at += step;
+    }
+    if let Some(path) = dash.finish() {
+        pm.stroke_path(
+            &path,
+            &solid(tok.dash_rgb, dash_alpha),
+            &Stroke {
+                width: (1.4 * s).max(1.0),
+                ..Default::default()
+            },
+            identity,
+            None,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,14 +556,9 @@ pub fn render(
     let samples = window.samples;
     let x_for_ts = |ts: f64| inset + ((ts - window.start) / seconds).clamp(0., 1.) as f32 * span;
 
-    // 1. Render subtle planned Stay Dark bands and unplanned missing-telemetry gap bands
+    // 1. Render subtle planned Stay Dark bands (indigo) and neutral-slate missing-telemetry gap bands
     //    underneath all three graph styles (Line, Pixel, Bars) without fabricating any samples.
-    let planned_rgb = (129u8, 140u8, 248u8);
-    let missing_rgb = if pal.dark {
-        (245u8, 158u8, 11u8)
-    } else {
-        (180u8, 108u8, 12u8)
-    };
+    let planned_rgb = PAUSED_BAND_RGB;
 
     for &(g0, g1) in window.gaps {
         let a = g0.max(window.start);
@@ -437,57 +617,19 @@ pub fn render(
         );
     }
 
-    // Shade genuine unplanned missing-telemetry interruptions (outside planned gaps).
-    let mut prev_measured: Option<&ChartSample> = None;
-    for samp in samples {
-        if samp.planned_gap {
-            prev_measured = None;
-            continue;
-        }
-        if let Some(prev) = prev_measured {
-            let pt = prev.timestamp;
-            let overlaps_planned = window
-                .gaps
-                .iter()
-                .any(|&(g0, g1)| pt < g1 && samp.timestamp > g0);
-            if !prev.holds_until(samp.timestamp) && !overlaps_planned {
-                draw_gap_band(
-                    &mut pm,
-                    x_for_ts(pt),
-                    x_for_ts(samp.timestamp),
-                    inset,
-                    bottom,
-                    s,
-                    missing_rgb,
-                    if pal.dark { 0.065 } else { 0.055 },
-                    if pal.dark { 0.42 } else { 0.38 },
-                    false,
-                );
-            }
-        }
-        prev_measured = Some(samp);
-    }
-    // Shade trailing stale / disconnected unmeasured tail after the last measured sample.
-    if let Some(last) = prev_measured {
-        let last_ts = last.timestamp;
-        let overlaps_planned = window
-            .gaps
-            .iter()
-            .any(|&(g0, g1)| last_ts < g1 && window.end > g0);
-        if !overlaps_planned && (timing.stale || !last.holds_until(window.end)) {
-            draw_gap_band(
-                &mut pm,
-                x_for_ts(last_ts),
-                x_for_ts(window.end),
-                inset,
-                bottom,
-                s,
-                missing_rgb,
-                if pal.dark { 0.08 } else { 0.065 },
-                if pal.dark { 0.50 } else { 0.45 },
-                false,
-            );
-        }
+    // Shade genuine unplanned missing-telemetry interruptions (outside planned gaps). The last one is still going on.
+    let before = timing.before.map(|(ts, _, how)| (ts, how));
+    for (a, b) in window.interruptions(before, timing.stale) {
+        draw_missing_band(
+            &mut pm,
+            x_for_ts(a),
+            x_for_ts(b),
+            inset,
+            bottom,
+            s,
+            pal.dark,
+            b >= window.end,
+        );
     }
 
     // 2. Collect hits & paths.
@@ -688,12 +830,22 @@ pub fn render(
             };
             runs[0].insert(0, (inset, bottom - depth * (value / top).clamp(0., 1.)));
         }
+        // The area below the curve fades out downwards. The marked stretches without readings must not: they are put
+        // aside for that and go back underneath.
+        let bands = pm.data().iter().any(|v| *v != 0).then(|| pm.clone());
+        if bands.is_some() {
+            pm.fill(Color::TRANSPARENT);
+        }
         for p in &runs {
             if let Some(path) = trace(p, pixel, Some(bottom)) {
                 pm.fill_path(&path, &paint, FillRule::Winding, identity, None);
             }
         }
         texture(&mut pm, s, bottom, pixel);
+        if let Some(bands) = bands {
+            let under = PixmapPaint { blend_mode: BlendMode::DestinationOver, ..Default::default() };
+            pm.draw_pixmap(0, 0, bands.as_ref(), &under, identity, None);
+        }
         mark_changes(&mut pm);
         let stroke = Stroke {
             width: if pixel { 2. * s } else { 2.45 * s },
@@ -817,6 +969,9 @@ mod tests {
         assert_eq!((both[1].typical, both[1].upper), (2.0, 2.0));
         assert_eq!(observed_cadence(&mixed), Some(2.0));
         assert_eq!(observed_cadence(&real_cloud), Some(13.0));
+        // The first reading after a change of transport measures nothing yet
+        mixed.truncate(real_cloud.len() + 1);
+        assert_eq!(observed_cadence(&mixed), None);
     }
 
     #[test]

@@ -21,18 +21,20 @@ use std::time::{Duration, Instant};
 use slint::{
     CloseRequestResponse, ComponentHandle, LogicalSize, PhysicalPosition, Timer, TimerMode,
 };
-use x783_app::appearance::format_hex;
+use x783_app::appearance::{TransportDisplay, format_hex};
 use x783_app::state::load_picture;
 use x783_app::autostart::sync_autostart;
 use x783_app::brand_icons::{pixmap_to_straight_rgba, render_icon_pixmap};
 use x783_app::buildinfo::{APP_NAME, APP_VERSION, SOURCE_DIGEST, resolve_runtime_paths};
 use x783_app::control::{
-    ControlHandler, ControlServer, InstanceLock, control_pipe_name, send_control_request,
+    ControlHandler, ControlServer, InstanceLock, LockError, control_pipe_name, send_control_request,
 };
 use x783_app::selftest::run_self_test;
+use x783_app::setup::wire_setup;
 #[cfg(simulator)]
 use x783_app::sim::Scenario;
-use x783_app::state::{AppController, PendingAuthAction, Surface, now_epoch_s};
+use x783_app::startup;
+use x783_app::state::{AppController, NoticeKind, NoticeRequest, PendingAuthAction, Surface, now_epoch_s};
 use x783_app::win_platform::{
     PowerResumeWatcher, TRAY_MENU_H, TRAY_MENU_W, TRAY_WINDOW_CLASS, TrayEvent, TraySubclass,
     WindowIconGuard, allow_set_foreground, any_process_window_visible_unminimized, bring_to_front,
@@ -261,8 +263,8 @@ fn wire_flyout_callbacks(
     {
         let c = ctrl.clone();
         let rf = refresh_all.clone();
-        flyout.on_cycle_theme(move || {
-            c.borrow_mut().cycle_theme();
+        flyout.on_set_colour_theme(move |idx| {
+            c.borrow_mut().set_colour_theme(idx);
             rf();
         });
     }
@@ -355,6 +357,56 @@ fn wire_flyout_callbacks(
         flyout.on_toggle_theme(move || {
             let dark = c.borrow_mut().toggle_dark();
             sync_process_dwm_titlebar(dark);
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        flyout.on_run_ble_probe(move || {
+            let _ = c.borrow_mut().run_ble_probe();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        flyout.on_dismiss_ble_check(move || {
+            c.borrow_mut().dismiss_ble_check();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        flyout.on_dismiss_mode_result(move || {
+            c.borrow_mut().dismiss_mode_result();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        flyout.on_dismiss_notice(move || {
+            c.borrow_mut().dismiss_notice();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        let od = open_dashboard.clone();
+        flyout.on_act_on_notice(move |button| {
+            let wanted = c.borrow_mut().act_on_notice(button as usize);
+            match wanted {
+                NoticeRequest::Done => {}
+                NoticeRequest::OpenFolder(p) => {
+                    if !open_folder_in_explorer(&p) {
+                        c.borrow_mut().folder_did_not_open();
+                    }
+                }
+                NoticeRequest::OpenDevices => od(Some(3)),
+            }
             rf();
         });
     }
@@ -656,18 +708,21 @@ fn wire_dashboard_callbacks(
             }
         });
     }
-    for (surface, flyout_setting) in [(Surface::Dashboard, false), (Surface::Flyout, true)] {
+    {
         let c = ctrl.clone();
         let rf = refresh_all.clone();
-        let toggle = move || {
-            c.borrow_mut().toggle_transport_history(surface);
+        dash.on_set_overview_history(move |i| {
+            c.borrow_mut().set_overview_history(TransportDisplay::from_index(i));
             rf();
-        };
-        if flyout_setting {
-            dash.on_toggle_flyout_transport(toggle);
-        } else {
-            dash.on_toggle_overview_transport(toggle);
-        }
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        dash.on_set_flyout_history(move |i| {
+            c.borrow_mut().set_flyout_history(TransportDisplay::from_index(i));
+            rf();
+        });
     }
     {
         let c = ctrl.clone();
@@ -787,7 +842,53 @@ fn wire_dashboard_callbacks(
         let c = ctrl.clone();
         let rf = refresh_all.clone();
         dash.on_run_ble_probe(move || {
-            c.borrow_mut().run_ble_probe();
+            let _ = c.borrow_mut().run_ble_probe();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        dash.on_dismiss_ble_check(move || {
+            c.borrow_mut().dismiss_ble_check();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        dash.on_dismiss_mode_result(move || {
+            c.borrow_mut().dismiss_mode_result();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        dash.on_dismiss_notice(move || {
+            c.borrow_mut().dismiss_notice();
+            rf();
+        });
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        let w = dash.as_weak();
+        dash.on_act_on_notice(move |button| {
+            let wanted = c.borrow_mut().act_on_notice(button as usize);
+            match wanted {
+                NoticeRequest::Done => {}
+                NoticeRequest::OpenFolder(p) => {
+                    if !open_folder_in_explorer(&p) {
+                        c.borrow_mut().folder_did_not_open();
+                    }
+                }
+                NoticeRequest::OpenDevices => {
+                    if let Some(w) = w.upgrade() {
+                        w.set_active_tab(3);
+                    }
+                }
+            }
             rf();
         });
     }
@@ -801,16 +902,24 @@ fn wire_dashboard_callbacks(
     }
     {
         let c = ctrl.clone();
+        let rf = refresh_all.clone();
         dash.on_open_csv_folder(move || {
             let p = PathBuf::from(&c.borrow().settings.csv_dir);
-            open_folder_in_explorer(&p);
+            if !open_folder_in_explorer(&p) {
+                c.borrow_mut().folder_did_not_open();
+                rf();
+            }
         });
     }
     {
         let c = ctrl.clone();
+        let rf = refresh_all.clone();
         dash.on_open_logs_folder(move || {
             let p = c.borrow().paths.log_dir();
-            open_folder_in_explorer(&p);
+            if !open_folder_in_explorer(&p) {
+                c.borrow_mut().folder_did_not_open();
+                rf();
+            }
         });
     }
     {
@@ -1237,179 +1346,51 @@ fn wire_setup_callbacks(
         win.on_close_setup(move || cn());
     }
     {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_go_back(move || {
-            c.borrow_mut().setup_go_back();
-            rf();
+        let cn = close_now;
+        win.on_open_dashboard(move || {
+            cn();
+            open_dashboard(Some(0));
         });
     }
     {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_choose_path_continue(move |choice| {
-            c.borrow_mut().setup_choose_path_continue(choice);
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_submit_cloud_sign_in(move |reg, email, pass| {
-            c.borrow_mut()
-                .setup_submit_cloud_sign_in(reg.into(), email.into(), pass.into());
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_connect_account_charger(move |idx| {
-            c.borrow_mut()
-                .setup_connect_account_charger(idx.max(0) as usize);
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_start_new_charger_enrollment(move || {
-            c.borrow_mut().setup_enter_path_c();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_rescan_ble(move || {
-            c.borrow_mut().setup_rescan_ble();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_select_ble_device(move |idx| {
-            let mut st = c.borrow_mut();
-            st.setup.selected_ble_idx = idx.max(0) as usize;
-            st.setup.local_verified = None;
-            drop(st);
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_verify_local_ble(move || {
-            c.borrow_mut().setup_verify_local_ble();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_finish_local_ble(move || {
-            c.borrow_mut().setup_finish_local_ble();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_download_setup_material(move || {
-            c.borrow_mut().setup_download_material();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_cancel_setup_material_download(move || {
-            c.borrow_mut().setup_cancel_material_download();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        let ww = win.as_weak();
-        win.on_import_setup_material_apk(move || {
+        let (c, rf, ww) = (ctrl.clone(), refresh_all.clone(), win.as_weak());
+        win.on_import_material(move || {
             let Some(w) = ww.upgrade() else { return };
             let (c, rf) = (c.clone(), rf.clone());
             run_native_dialog(
                 w.window(),
                 |owner| pick_file(owner, APK_DIALOG.0, APK_DIALOG.1),
                 move |path| {
-                    c.borrow_mut().setup_import_material_apk(&path);
+                    c.borrow_mut().setup_import_material(&path);
                     rf();
                 },
             );
         });
     }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_reset_unreadable_setup_material(move || {
-            c.borrow_mut().setup_reset_unreadable_material();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_run_encrypted_survey(move || {
-            c.borrow_mut().setup_run_encrypted_survey();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_select_wifi_network(move |idx| {
-            c.borrow_mut().setup_select_wifi_network(idx.max(0) as usize);
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_start_provisioning(move |ssid, pw| {
-            c.borrow_mut()
-                .setup_start_provisioning(ssid.into(), pw.into());
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_retry_choose_wifi(move || {
-            c.borrow_mut().setup_retry_choose_wifi();
-            rf();
-        });
-    }
-    {
-        let c = ctrl.clone();
-        let rf = refresh_all.clone();
-        win.on_verify_setup_status(move || {
-            c.borrow_mut().setup_verify_journal_status();
-            rf();
-        });
-    }
-    {
-        let cn = close_now.clone();
-        let od = open_dashboard.clone();
-        win.on_open_dashboard_done(move || {
-            cn();
-            od(Some(0));
-        });
-    }
-    {
-        let cn = close_now;
-        win.on_finish_to_tray(move || cn());
-    }
+    wire_setup(win, &ctrl, &refresh_all);
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[cfg(not(simulator))]
+const DEVELOPMENT_OPTIONS: [&str; 5] = ["--demo", "--sim-speed", "--bench-live", "--production-settings", "--quit-after"];
+
+fn main() -> std::process::ExitCode {
+    let Err(e) = run() else { return std::process::ExitCode::SUCCESS };
+    let known = e.downcast_ref::<startup::StartError>();
+    if known.is_some_and(|k| k.silent) {
+        eprintln!("{e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    startup::write_report(&format!("could not start: {}", known.map_or("unknown reason", |k| k.text.as_str())));
+    // Started with Windows: nobody asked for it just now, so the next start by hand tells it
+    if std::env::args().any(|a| a == "--autostart") {
+        eprintln!("{e}");
+    } else {
+        startup::show(&startup::message(e.as_ref()));
+    }
+    std::process::ExitCode::FAILURE
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = Instant::now();
     let args: Vec<String> = std::env::args().collect();
 
@@ -1436,11 +1417,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let bench_live = args.iter().any(|a| a == "--bench-live");
+    // Options for development. A build without the simulator is for users: it refuses them instead of ignoring them.
+    #[cfg(not(simulator))]
+    if let Some(option) = args.iter().skip(1).find(|a| DEVELOPMENT_OPTIONS.contains(&a.as_str())) {
+        return Err(startup::StartError {
+            text: format!("The option {option} belongs to development builds and is not part of this one."),
+            silent: true,
+        }
+        .into());
+    }
+    let bench_live = cfg!(simulator) && args.iter().any(|a| a == "--bench-live");
     let autostart_flag = args.iter().any(|a| a == "--autostart");
     let minimized_flag = args.iter().any(|a| a == "--minimized");
     let no_autoconnect = args.iter().any(|a| a == "--no-autoconnect");
-    let prod_settings_flag = args.iter().any(|a| a == "--production-settings");
+    let prod_settings_flag = cfg!(simulator) && args.iter().any(|a| a == "--production-settings");
     let dark_override: Option<bool> = args.windows(2).find_map(|w| {
         if w[0] == "--theme" {
             if w[1].eq_ignore_ascii_case("light") {
@@ -1486,10 +1476,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     // `--demo <scenario>` starts the development simulator; other builds do not contain it.
     #[cfg(not(simulator))]
-    if args.iter().any(|a| a == "--demo") {
-        return Err("this build does not include the telemetry simulator".into());
-    }
-    #[cfg(not(simulator))]
     let demo_scenario: Option<()> = None;
     #[cfg(simulator)]
     let demo_speed = args
@@ -1519,6 +1505,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let paths = resolve_runtime_paths(effective_override, prod_settings_flag, autostart_flag);
     set_app_user_model_id(paths.app_user_model_id);
+    startup::report_to(&paths.log_dir());
 
     // Configure Slint winit + software renderer and keep frameless tray popups off the taskbar
     // (proven PersonalDownloadManager desktop pattern).
@@ -1546,12 +1533,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let _instance_lock = match InstanceLock::acquire(&lock_dirs) {
         Ok(lock) => lock,
-        Err(holder) => {
+        Err(LockError::Unusable(e)) => return Err(startup::cannot_lock(&e).into()),
+        Err(LockError::Held(holder)) => {
             if autostart_flag {
                 return Ok(());
             }
             allow_set_foreground(holder.pid);
-            let _ = send_control_request(&control_pipe_name(), "show", 2000);
+            if send_control_request(&control_pipe_name(), "show", 2000).is_err() {
+                return Err(startup::hangs().into());
+            }
             eprintln!(
                 "{APP_NAME} is already running (PID {}). Sent 'show' request.",
                 holder.pid
@@ -1564,6 +1554,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         paths.clone(),
         dark_override,
     )));
+    if !autostart_flag && startup::take_report(&paths.log_dir()) {
+        ctrl.borrow_mut().raise_notice(
+            NoticeKind::LastRun,
+            "The app ended unexpectedly or could not start last time. A short report was kept.".into(),
+            None,
+        );
+    }
     #[cfg(simulator)]
     if let Some(scenario) = demo_scenario {
         ctrl.borrow_mut().start_simulation(scenario, demo_speed)?;
@@ -1572,7 +1569,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Sync HKCU Run on startup only for non-custom-settings production copies
     if !paths.custom_settings_dir && !bench_live && demo_scenario.is_none() {
         let enabled = ctrl.borrow().settings.autostart_enabled;
-        let _ = sync_autostart(enabled, false);
+        let res = sync_autostart(enabled, false);
+        ctrl.borrow_mut().autostart_checked(&res);
     }
 
     // Start Windows Named Pipe control server (unless isolated custom dir without X783_CONTROL_NAME)
@@ -2234,6 +2232,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = w.show();
                 sync_process_dwm_titlebar(dark);
                 apply_window_icon();
+                // At the start of the program the window only comes to exist once the event loop runs
+                let later = apply_window_icon.clone();
+                Timer::single_shot(Duration::from_millis(60), move || {
+                    later();
+                    sync_process_dwm_titlebar(dark);
+                });
             }
             rf();
         })
@@ -2498,10 +2502,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && !autostart_flag
         && demo_scenario.is_none()
         && ctrl.borrow().settings.active().is_none()
+        && !ctrl.borrow().settings_were_lost()
         && !ctrl.borrow().settings.charger_selection_removed;
 
     if first_run_unconfigured {
         open_setup();
+    } else if explicit_view.is_none() && start_view != "tray" && ctrl.borrow().settings_were_lost() {
+        open_dashboard(Some(0));
     } else {
         match start_view.as_str() {
             "dashboard" => open_dashboard(Some(initial_dashboard_tab)),

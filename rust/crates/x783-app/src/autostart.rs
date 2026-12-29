@@ -23,6 +23,8 @@ pub enum AutostartOwner {
 #[derive(Debug, Clone)]
 pub struct AutostartSyncResult {
     pub changed: bool,
+    /// Windows did not carry out what was asked for.
+    pub failed: bool,
     pub message: String,
     pub owner: AutostartOwner,
 }
@@ -154,12 +156,12 @@ fn delete_run_entry() -> Result<(), String> {
         let mut hkey: HKEY = std::ptr::null_mut();
         let rc = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey);
         if rc != 0 {
-            return Ok(());
+            return Err(format!("RegOpenKeyExW failed ({rc})"));
         }
         let vname = wide_nul(VALUE_NAME);
-        let _ = RegDeleteValueW(hkey, vname.as_ptr());
+        let rc = RegDeleteValueW(hkey, vname.as_ptr());
         RegCloseKey(hkey);
-        Ok(())
+        if rc == 0 { Ok(()) } else { Err(format!("RegDeleteValueW failed ({rc})")) }
     }
 }
 
@@ -194,6 +196,7 @@ pub fn sync_autostart(enabled: bool, explicit: bool) -> AutostartSyncResult {
     if testing_blocked() {
         return AutostartSyncResult {
             changed: false,
+            failed: false,
             message: "blocked: X783_DASHBOARD_TESTING is set".into(),
             owner,
         };
@@ -201,6 +204,7 @@ pub fn sync_autostart(enabled: bool, explicit: bool) -> AutostartSyncResult {
     if !is_production() {
         return AutostartSyncResult {
             changed: false,
+            failed: false,
             message: "kept: development copies never change Windows autostart".into(),
             owner,
         };
@@ -214,23 +218,14 @@ pub fn sync_autostart(enabled: bool, explicit: bool) -> AutostartSyncResult {
         if !can_write {
             return AutostartSyncResult {
                 changed: false,
+                failed: false,
                 message: "kept: another installed copy owns Windows autostart".into(),
                 owner,
             };
         }
         let cmd = command_for_current_exe();
-        match write_run_entry(&cmd) {
-            Ok(()) => AutostartSyncResult {
-                changed: true,
-                message: "Windows autostart enabled for this copy".into(),
-                owner: AutostartOwner::ThisCopy(cmd),
-            },
-            Err(e) => AutostartSyncResult {
-                changed: false,
-                message: format!("failed to update Windows autostart: {e}"),
-                owner,
-            },
-        }
+        let written = write_run_entry(&cmd);
+        outcome(true, written, inspect_owner())
     } else {
         let can_delete = match &owner {
             AutostartOwner::None => false,
@@ -240,15 +235,46 @@ pub fn sync_autostart(enabled: bool, explicit: bool) -> AutostartSyncResult {
         if !can_delete {
             return AutostartSyncResult {
                 changed: false,
+                failed: false,
                 message: "kept: autostart belongs to another copy".into(),
                 owner,
             };
         }
-        let _ = delete_run_entry();
-        AutostartSyncResult {
-            changed: true,
-            message: "Windows autostart disabled".into(),
-            owner: AutostartOwner::None,
+        let removed = delete_run_entry();
+        outcome(false, removed, inspect_owner())
+    }
+}
+
+/// Judged by what is in the registry afterwards, not by the answer to the change.
+fn outcome(enabled: bool, res: Result<(), String>, owner: AutostartOwner) -> AutostartSyncResult {
+    let ok = enabled == matches!(owner, AutostartOwner::ThisCopy(_));
+    let message = match (&res, ok) {
+        (_, true) if enabled => "Windows autostart enabled for this copy".into(),
+        (_, true) => "Windows autostart disabled".into(),
+        (Err(e), false) => format!("failed to update Windows autostart: {e}"),
+        (Ok(()), false) => "failed to update Windows autostart: the entry is unchanged".into(),
+    };
+    AutostartSyncResult { changed: ok, failed: !ok, message, owner }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_counts_only_when_the_registry_shows_it() {
+        let mine = || AutostartOwner::ThisCopy(String::new());
+        let denied = || Err("RegOpenKeyExW failed (5)".to_string());
+        for (enabled, answer, owner, failed) in [
+            (true, Ok(()), mine(), false),
+            (true, denied(), AutostartOwner::None, true),
+            (true, Ok(()), AutostartOwner::None, true),
+            (false, Ok(()), AutostartOwner::None, false),
+            (false, denied(), mine(), true),
+            (false, Ok(()), mine(), true),
+        ] {
+            let r = outcome(enabled, answer.clone(), owner);
+            assert_eq!(r.failed, failed, "{enabled} {answer:?}: {}", r.message);
         }
     }
 }

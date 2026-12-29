@@ -323,17 +323,17 @@ pub fn sync_process_dwm_titlebar(dark: bool) {
 #[cfg(not(windows))]
 pub fn sync_process_dwm_titlebar(_dark: bool) {}
 
-/// Open a folder in Windows Explorer cleanly.
+/// Open a folder in Windows Explorer. `false` when there is nothing to open.
 #[cfg(windows)]
-pub fn open_folder_in_explorer(path: &Path) {
+pub fn open_folder_in_explorer(path: &Path) -> bool {
     let _ = std::fs::create_dir_all(path);
-    let _ = std::process::Command::new("explorer.exe")
-        .arg(path.as_os_str())
-        .spawn();
+    path.is_dir() && std::process::Command::new("explorer.exe").arg(path.as_os_str()).spawn().is_ok()
 }
 
 #[cfg(not(windows))]
-pub fn open_folder_in_explorer(_path: &Path) {}
+pub fn open_folder_in_explorer(_path: &Path) -> bool {
+    false
+}
 
 /// Show a native Windows Open File dialog (`GetOpenFileNameW`) for picking an image or APK file, modal to the
 /// window `owner`.

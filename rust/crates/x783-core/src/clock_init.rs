@@ -314,6 +314,17 @@ impl ClockInit {
         self.is_ready = true;
     }
 
+    /// The last attempt had a result that is not an open question, so a mere hiccup of the connection is no reason
+    /// for another write. `false` before the first attempt.
+    pub fn settled(&self) -> bool {
+        self.last.as_ref().is_some_and(|r| matches!(r.status.as_str(), OK | SKIPPED | SUPPRESSED))
+    }
+
+    /// An automatic write that never left this computer stays due.
+    pub fn retry(&mut self, reason: &str) {
+        self.pending = Some(reason.to_string());
+    }
+
     pub fn cancel(&mut self) {
         self.pending = None;
         self.is_ready = false;

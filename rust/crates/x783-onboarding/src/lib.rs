@@ -81,6 +81,7 @@ pub use payloads::{
     user_id_payload, utf8, wifi_payload, wifi_result,
 };
 pub use setup_service::{
+    AccountHttpFactory, live_account_http,
     PendingCompletion, ProvisionOutcome, ProvisioningDir, RecoverOutcome, SCAN_SECONDS,
     SurveyResult, attempt_workflow, bounded_timeout, provision_with_adapters, recover, scan_x783,
     survey, unconfirmed_in_account, verify_completion, write_diagnostics_file,

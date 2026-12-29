@@ -2,14 +2,14 @@
 // `DisplayNight` is filled by src/state/display_studio.rs, and only while the page is open. What the charger
 // reported, what is saved on this PC and what is only planned or expected come as separate values.
 import { LineEdit, TimePickerPopup } from "std-widgets.slint";
-import { ChargerDisplayData, ChargerDisplayPreview, FieldLabel, KeyTarget, MiniSwitch, ThemePaletteData } from "common.slint";
+import { ChargerDisplayData, ChargerDisplayPreview, FieldLabel, IllustrationTag, KeyTarget, MiniSwitch, ThemePaletteData } from "common.slint";
 import { Card, Choices, Glyph, LinkText, PushButton, ScrollMark, SectionButton, Select, SettingSwitch } from "studio_parts.slint";
 
 /// What became of a change, or something to know about a control. Empty = nothing to say.
 /// 0 information, 1 under way, 2 confirmed, 3 not applied, 4 attention
 export struct OutcomeData { kind: int, text: string }
 /// One line of what is going to happen.
-export struct PlannedData { title: string, detail: string, night: bool, done: bool }
+export struct PlannedData { when: string, title: string, detail: string, night: bool, done: bool }
 export struct EntryData {
     time: string,
     level: int,
@@ -26,6 +26,7 @@ export struct WallpaperData {
     name: string,
     picture: image,
     has-picture: bool,
+    illustration: bool, // the app's own drawing instead of the real picture
     state: int, // 0 = on the charger, 1 = active, 2 = last known as active, 3 = asked for, 4 = not on the charger
 }
 
@@ -119,6 +120,8 @@ export global DisplayNight {
     in property <[WallpaperData]> custom;
     in property <WallpaperData> active;
     in property <string> active-origin;
+    in property <string> illustration-note;
+    in property <bool> all-illustrated; // every built-in wallpaper: one label for the gallery instead of one on each
     in property <string> built-in-count;
     in property <string> slot-text;
     in property <string> upload-note;
@@ -264,7 +267,7 @@ component PlannedList inherits VerticalLayout {
     for row[i] in rows : HorizontalLayout {
         spacing: 11px;
         accessible-role: AccessibleRole.list-item;
-        accessible-label: row.title + ". " + row.detail;
+        accessible-label: row.when + ", " + row.title + ". " + row.detail;
         Rectangle {
             width: 10px;
             if i < root.rows.length - 1 : Rectangle { x: 4px; y: 15px; width: 1.5px; height: parent.height - 13px; background: pal.rule; }
@@ -277,7 +280,11 @@ component PlannedList inherits VerticalLayout {
         }
         VerticalLayout {
             horizontal-stretch: 1; spacing: 2px; padding-bottom: i < root.rows.length - 1 ? 13px : 0px;
-            Text { accessible-role: AccessibleRole.none; text: row.title; font-size: 12.5px; font-weight: 600; color: pal.ink; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 9px;
+                Text { accessible-role: AccessibleRole.none; text: row.when; font-size: 12.5px; color: pal.quiet; }
+                Text { horizontal-stretch: 1; min-width: 0px; accessible-role: AccessibleRole.none; text: row.title; font-size: 12.5px; font-weight: 600; color: pal.ink; wrap: word-wrap; }
+            }
             if row.detail != "" : Text { accessible-role: AccessibleRole.none; text: row.detail; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
         }
     }
@@ -450,7 +457,7 @@ component Timeline inherits Rectangle {
             width: 78px; height: 20px; border-radius: 5px; background: pal.glass; border-width: 1px; border-color: pal.accent;
             x: clamp(e.minute / 1440 * plot.width - 39px, 0px, plot.width - 78px);
             y: root.y-of(e.level) > 34px ? root.y-of(e.level) - 32px : root.y-of(e.level) + 12px;
-            Text { text: e.time + " · " + e.level + "%"; font-size: 11px; font-weight: 600; color: pal.ink; }
+            Text { text: e.level + "% at " + e.time; font-size: 11px; font-weight: 600; color: pal.ink; }
         }
     }
     for level in [100, 80, 60, 40, 20] : Text {
@@ -574,10 +581,12 @@ component PolicyCard inherits Rectangle {
 component Picture inherits Rectangle {
     in property <ThemePaletteData> pal;
     in property <WallpaperData> wallpaper;
+    in property <bool> tagged: true;
     height: self.width * 170 / 560;
     border-radius: 6px; clip: true;
     background: pal.track;
     if wallpaper.has-picture : Image { width: 100%; height: 100%; source: wallpaper.picture; image-fit: fill; }
+    if wallpaper.illustration && root.tagged : IllustrationTag { x: 5px; y: 5px; }
     if !wallpaper.has-picture : Text {
         width: parent.width - 12px; text: wallpaper.id == "" ? "" : "No picture on this PC";
         font-size: 11px; color: pal.quiet; wrap: word-wrap; horizontal-alignment: center;
@@ -616,7 +625,7 @@ component WallpaperTile inherits Rectangle {
     wt-ta := TouchArea { enabled: root.usable; mouse-cursor: root.usable ? pointer : default; clicked => { root.use(); } }
     VerticalLayout {
         padding: 6px; padding-bottom: 5px; spacing: 5px;
-        Picture { pal: root.pal; wallpaper: root.wallpaper; }
+        Picture { pal: root.pal; wallpaper: root.wallpaper; tagged: !DisplayNight.all-illustrated; }
         HorizontalLayout {
             height: 20px; padding-left: 3px; padding-right: 3px; spacing: 6px;
             Text {
@@ -921,8 +930,8 @@ export component DisplayNightStudio inherits HorizontalLayout {
                     Timeline { vertical-stretch: 1; pal: root.pal; dark: root.dark; }
                     HorizontalLayout {
                         height: 14px; spacing: 14px;
-                        Legend { pal: root.pal; ink: DisplayNight.schedule-on ? pal.accent : pal.quiet; text: DisplayNight.schedule-on ? "Brightness" : "Brightness · off"; }
-                        if DisplayNight.held-level > 0 : Legend { pal: root.pal; ink: Tone.of(4, root.dark, pal.quiet); text: "By hand · " + DisplayNight.held-level + "%"; }
+                        Legend { pal: root.pal; ink: DisplayNight.schedule-on ? pal.accent : pal.quiet; text: DisplayNight.schedule-on ? "Brightness" : "Brightness (off)"; }
+                        if DisplayNight.held-level > 0 : Legend { pal: root.pal; ink: Tone.of(4, root.dark, pal.quiet); text: "By hand: " + DisplayNight.held-level + "%"; }
                         Rectangle { horizontal-stretch: 1; }
                         if DisplayNight.night-legend != "" : Legend { pal: root.pal; ink: Tone.night(root.dark); area: true; text: DisplayNight.night-legend; }
                     }
@@ -1136,7 +1145,7 @@ export component DisplayNightStudio inherits HorizontalLayout {
     if DisplayNight.section == 3 : Column {
         width: root.right-w; pal: root.pal;
         Card {
-            pal: root.pal; air: root.air; title: "Built-in wallpapers"; state: DisplayNight.built-in-count;
+            pal: root.pal; air: root.air; title: "Built-in wallpapers"; tag: DisplayNight.all-illustrated ? "Illustrated previews" : ""; state: DisplayNight.built-in-count;
             tiles := Rectangle {
                 property <length> gap: 9px;
                 // Large on a normal window, but never so large that the custom wallpaper leaves the page
@@ -1153,6 +1162,7 @@ export component DisplayNightStudio inherits HorizontalLayout {
                     pal: root.pal; dark: root.dark; wallpaper: w; use => { root.select-wallpaper(w.id); }
                 }
             }
+            if DisplayNight.illustration-note != "" : Text { text: DisplayNight.illustration-note; font-size: 11px; color: pal.quiet; wrap: word-wrap; }
             if DisplayNight.wallpaper-result.text != "" : Outcome { pal: root.pal; dark: root.dark; data: DisplayNight.wallpaper-result; }
             if DisplayNight.blocked != "" && DisplayNight.wallpaper-result.text == "" : Outcome { pal: root.pal; dark: root.dark; data: { kind: 4, text: DisplayNight.blocked }; }
         }

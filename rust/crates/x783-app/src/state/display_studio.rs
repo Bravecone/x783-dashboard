@@ -50,7 +50,7 @@ pub(super) struct DisplayPage {
     wrong_window: Option<WrongWindow>,
     zone_search: String,
     /// Pictures of the gallery in the size they are shown.
-    tiles: HashMap<(String, u32), slint::Image>,
+    tiles: HashMap<(String, u32), (slint::Image, bool)>,
     /// Widths of a tile and of the active wallpaper in pixels.
     tile_px: (u32, u32),
 }
@@ -63,8 +63,8 @@ fn named(rows: Vec<(String, String)>) -> Vec<NamedData> {
     rows.into_iter().map(|(name, value)| NamedData { name: name.into(), value: value.into() }).collect()
 }
 
-fn planned(title: String, detail: impl Into<SharedString>, night: bool) -> PlannedData {
-    PlannedData { title: title.into(), detail: detail.into(), night, done: false }
+fn planned(when: String, title: impl Into<SharedString>, detail: impl Into<SharedString>, night: bool) -> PlannedData {
+    PlannedData { when: when.into(), title: title.into(), detail: detail.into(), night, done: false }
 }
 
 /// The levels of a day as steps. `entries` are sorted and have different times.
@@ -95,17 +95,7 @@ fn spans_of(start: u16, end: u16) -> Vec<SpanData> {
     }
 }
 
-/// The illustration of a wallpaper without the edge of the screen around it.
-fn without_edge(img: &slint::Image) -> slint::Image {
-    const EDGE: usize = 6;
-    let Some(src) = img.to_rgba8() else { return img.clone() };
-    let (w, h) = (src.width() as usize - 2 * EDGE, src.height() as usize - 2 * EDGE);
-    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w as u32, h as u32);
-    for (to, from) in out.make_mut_slice().chunks_exact_mut(w).zip(src.as_slice().chunks_exact(w + 2 * EDGE).skip(EDGE)) {
-        to.copy_from_slice(&from[EDGE..EDGE + w]);
-    }
-    slint::Image::from_rgba8(out)
-}
+const ILLUSTRATION_NOTE: &str = "An illustration is this app's own drawing. UGREEN's picture is not on this PC; the charger shows the original.";
 
 /// `8-hour window`, `7 h 45 min window`
 fn window_words(seconds: f64) -> String {
@@ -134,6 +124,14 @@ impl AppController {
         }
     }
 
+    /// The same as part of a sentence. The mode is a plan for the night, not what the screen does now.
+    pub(super) fn night_in_short(&self) -> String {
+        match self.settings.active_data.night_mode.as_str() {
+            night::MODE_DARK | night::MODE_CLOCK => format!("{} at night", lower_first(self.night_display_name())),
+            _ => "no night mode".into(),
+        }
+    }
+
     pub(super) fn wallpaper_name(&self, id: &str) -> String {
         if let Some(name) = builtin_name(id) {
             return name.into();
@@ -142,6 +140,8 @@ impl AppController {
         match own.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)) {
             Some((_, name)) => name.clone(),
             None if id.is_empty() => "Default".into(),
+            None if id.eq_ignore_ascii_case(KEPT_IDS[0]) => "Depths, second version".into(),
+            None if id.eq_ignore_ascii_case(KEPT_IDS[1]) => "Vastness, second version".into(),
             None => "Custom wallpaper".into(),
         }
     }
@@ -187,7 +187,8 @@ impl AppController {
         let level = u.brightness.as_ref().and_then(|b| b.level);
         match u.night {
             Some(true) if d.night_mode == night::MODE_DARK => planned(
-                format!("{when} · Screen off"),
+                when,
+                "Screen off",
                 format!(
                     "Clock off, timeout 1 minute. {}",
                     match d.night_ble_policy.as_str() {
@@ -199,14 +200,15 @@ impl AppController {
                 true,
             ),
             Some(true) => match level {
-                Some(l) => planned(format!("{when} · {} {l}%", self.clock_mode_name()), "The clock stays on and the screen is dimmed.", true),
-                None => planned(format!("{when} · {}", self.clock_mode_name()), "The clock stays on. The brightness is not changed.", true),
+                Some(l) => planned(when, format!("{} at {l}%", self.clock_mode_name()), "The clock stays on and the screen is dimmed.", true),
+                None => planned(when, self.clock_mode_name(), "The clock stays on. The brightness is not changed.", true),
             },
             Some(false) => planned(
+                when,
                 // The schedule may keep the level of the night. The line says what applies either way
                 match level.or_else(|| self.display.brightness.target_at(u.at).map(|t| t.level)) {
-                    Some(l) => format!("{when} · Brightness {l}%"),
-                    None => format!("{when} · Night ends"),
+                    Some(l) => format!("Brightness {l}%"),
+                    None => "Night ends".into(),
                 },
                 self.restore_words(),
                 true,
@@ -222,7 +224,7 @@ impl AppController {
                         None => "Nothing controls the brightness from then on.",
                     }
                 };
-                planned(format!("{when} · {what}"), detail, false)
+                planned(when, what, detail, false)
             }
         }
     }
@@ -249,7 +251,7 @@ impl AppController {
         };
         // Always within a day, so the time alone is unambiguous
         let at = self.display.brightness.format_time(u.at, now);
-        format!("{what} · {}", at.trim_end_matches(" tomorrow"))
+        format!("{what} at {}", at.trim_end_matches(" tomorrow"))
     }
 
     fn tonight(&self, now: f64) -> Vec<PlannedData> {
@@ -277,25 +279,27 @@ impl AppController {
                 night::BLE_CONTINUOUS => ("Screen off", "Turn off the clock and set a 1-minute timeout. Readings continue.".into()),
                 _ => ("Pause readings", "Turn off the clock and set a 1-minute timeout.".into()),
             };
-            rows.push(planned(format!("{} · {first}", at(start)), detail, false));
+            rows.push(planned(at(start), first, detail, false));
             rows.push(match d.night_ble_policy.as_str() {
-                night::BLE_SAMPLE => planned(format!("Around {} · Dark between samples", at(dark_from)), "The charger cannot report whether the screen is lit.", true),
-                night::BLE_CONTINUOUS => planned(format!("Around {} · May stay lit", at(dark_from)), "Every reading can wake the screen again.", true),
-                _ => planned(format!("Around {} · Expected dark", at(dark_from)), "The charger cannot report whether the screen is lit.", true),
+                night::BLE_SAMPLE => planned(format!("Around {}", at(dark_from)), "Dark between samples", "The charger cannot report whether the screen is lit.", true),
+                night::BLE_CONTINUOUS => planned(format!("Around {}", at(dark_from)), "May stay lit", "Every reading can wake the screen again.", true),
+                _ => planned(format!("Around {}", at(dark_from)), "Expected dark", "The charger cannot report whether the screen is lit.", true),
             });
             rows[1].done = begun && now >= dark_from;
             let last = if d.night_ble_policy == night::BLE_CONTINUOUS { "Night ends" } else { "Resume readings" };
-            rows.push(planned(format!("{} · {last}", at(end)), self.restore_words(), true));
+            rows.push(planned(at(end), last, self.restore_words(), true));
         } else {
             let level = self.display.brightness.dim.map(|x| x.level);
             let after = self.display.brightness.target_at(end).map(|t| t.level).or(self.display.brightness.device_level);
             rows.push(planned(
-                format!("{} · {}", at(start), self.clock_mode_name()),
+                at(start),
+                self.clock_mode_name(),
                 level.map_or("The clock stays on. The brightness is not changed.".into(), |l| format!("Brightness {l}%. The clock stays on, readings continue.")),
                 false,
             ));
             rows.push(planned(
-                format!("{} · Night ends", at(end)),
+                at(end),
+                "Night ends",
                 match (level, after) {
                     (Some(_), Some(l)) => format!("Back to {l}%. {}", self.restore_words()),
                     _ => self.restore_words(),
@@ -701,13 +705,13 @@ impl AppController {
         page.set_most_entries(MAX_ENTRIES as i32);
         page.set_unsaved(unsaved);
         page.set_problem(problem.map(|p| p.text).unwrap_or_default().into());
-        page.set_saved_text("Saved on this PC · Also used for Night".into());
+        page.set_saved_text("Saved on this PC. Also used for Night.".into());
 
         let n = &self.display.night;
         let night_on = n.mode != night::MODE_OFF;
         let spans = if night_on { spans_of(n.start, n.end) } else { Vec::new() };
         update_rows(page.get_nights(), spans, |m| page.set_nights(m));
-        page.set_night_legend(if night_on { format!("Night window · {} – {}", hm(n.start), hm(n.end)).into() } else { SharedString::new() });
+        page.set_night_legend(if night_on { format!("Night window {} – {}", hm(n.start), hm(n.end)).into() } else { SharedString::new() });
         page.set_night_level(ctl.dim.filter(|_| night_on).map_or(-1, |d| d.level.into()));
 
         let of_day = |t: f64| {
@@ -733,7 +737,7 @@ impl AppController {
                 _ if !on => "Off".into(),
                 _ if schedule.entries.is_empty() => "No times yet".into(),
                 (Some(o), _) => o.until.map_or("On hold".into(), |t| format!("On hold until {}", at(t))),
-                (None, Some((t, e))) => format!("Next {} · {}%", at(t), e.level),
+                (None, Some((t, e))) => format!("Next {}% at {}", e.level, at(t)),
                 (None, None) => String::new(),
             }
             .into(),
@@ -864,7 +868,7 @@ impl AppController {
         page.set_dark_estimate("No power samples or CSV readings. A gap appears in the graph. Energy totals exclude this time.".into());
         page.set_sample_estimate(
             format!(
-                "Each sample can wake the screen for about a minute. Estimated light overnight · {} across {samples} samples.",
+                "Each sample can wake the screen for about a minute. Estimated light overnight: {} across {samples} samples.",
                 if lit < 3600.0 { format!("{:.0} minutes", lit / 60.0) } else { short_duration(lit) }
             )
             .into(),
@@ -927,24 +931,20 @@ impl AppController {
         self.save_settings();
     }
 
-    /// The picture in the size of a tile, or an illustration for a built-in one that is not on this PC.
-    fn tile_picture(&mut self, id: &str, px: u32, scale: f32) -> Option<slint::Image> {
+    /// The picture in the size of a tile, and whether it is the app's own drawing: UGREEN's pictures are not part of the
+    /// app, so a built-in one that is not on this PC gets an illustration.
+    fn tile_picture(&mut self, id: &str, px: u32, scale: f32) -> Option<(slint::Image, bool)> {
         let id = id.to_ascii_uppercase();
         let key = (id.clone(), px);
         if let Some(img) = self.display_page.tiles.get(&key) {
             return Some(img.clone());
         }
-        let full = match self.load_cached_wallpaper_rgb(&id) {
-            Some(rgb) => rgb_image_to_slint_image(&rgb),
-            None => {
-                let index = BUILTIN_IDS.iter().position(|b| *b == id)?;
-                without_edge(&render_tft_backdrop(index, &id, 100, false, true, 572, 182))
-            }
-        };
+        let (rgb, illustration) = self.wallpaper_picture(&id)?;
+        let full = rgb_image_to_slint_image(&rgb);
         let w = px as f32 / scale;
-        let img = studio::shrink(&full, (w, w * 170.0 / 560.0), scale);
-        self.display_page.tiles.insert(key, img.clone());
-        Some(img)
+        let tile = (studio::shrink(&full, (w, w * 170.0 / 560.0), scale), illustration);
+        self.display_page.tiles.insert(key, tile.clone());
+        Some(tile)
     }
 
     fn show_wallpapers(&mut self, page: &DisplayNight, now: f64, scale: f32) {
@@ -982,17 +982,20 @@ impl AppController {
                 id: id.into(),
                 name: name.into(),
                 has_picture: picture.is_some(),
-                picture: picture.unwrap_or_default(),
+                illustration: picture.as_ref().is_some_and(|p| p.1),
+                picture: picture.map(|p| p.0).unwrap_or_default(),
                 state: state(id),
             }
         };
         let built_in: Vec<WallpaperData> = BUILTIN_IDS.iter().map(|id| tile(self, id, tile_px, self.wallpaper_name(id))).collect();
         let count = built_in.iter().filter(|w| w.state != 4).count();
         page.set_built_in_count(if listed { format!("{count} on charger") } else { "Not listed by the charger yet".into() }.into());
+        page.set_all_illustrated(built_in.iter().all(|w| w.illustration));
+        page.set_illustration_note(if built_in.iter().any(|w| w.illustration) { ILLUSTRATION_NOTE } else { "" }.into());
         update_rows(page.get_built_in(), built_in, |m| page.set_built_in(m));
 
         let ids: Vec<String> = stored.iter().filter(|id| builtin_name(id).is_none()).cloned().collect();
-        let many = ids.len() > 1;
+        let many = ids.iter().filter(|id| is_own_picture(id)).count() > 1;
         let custom: Vec<WallpaperData> = ids
             .iter()
             .enumerate()
@@ -1004,8 +1007,9 @@ impl AppController {
                 tile(self, id, tile_px, name)
             })
             .collect();
+        let own: Vec<&WallpaperData> = custom.iter().filter(|w| is_own_picture(&w.id)).collect();
         page.set_slot_text(
-            match custom.len() {
+            match own.len() {
                 _ if !listed => "Not listed by the charger yet".to_string(),
                 0 => "The slot is free".into(),
                 1 => "1 of 1 slot used".into(),
@@ -1016,7 +1020,7 @@ impl AppController {
         let cloud = self.is_cloud_mode();
         page.set_can_choose(cloud && !self.wp_busy);
         page.set_upload_note(
-            match custom.as_slice() {
+            match own.as_slice() {
                 _ if !cloud => "Custom pictures are uploaded over UGREEN Cloud. Bluetooth cannot send them.".to_string(),
                 _ if self.wp_busy => "An upload is running.".into(),
                 _ if !listed => "The charger has not listed its pictures yet. An upload may replace a custom one.".into(),
@@ -1037,9 +1041,9 @@ impl AppController {
         page.set_active_origin(
             match (&reported, self.telemetry.last_state.as_ref()) {
                 (Some(id), Some(st)) => format!(
-                    "{} · {} {}",
-                    if builtin_name(id).is_some() { "Built-in" } else { "Custom" },
-                    if connected { "Reported at" } else { "Last reported at" },
+                    "{}, {} {}",
+                    if !is_own_picture(id) { "Built-in" } else { "Custom" },
+                    if connected { "reported at" } else { "last reported at" },
                     self.seen_at(st.timestamp, now)
                 ),
                 _ => "The charger has not reported its wallpaper".into(),

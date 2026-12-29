@@ -50,6 +50,15 @@ pub fn builtin_name(id: &str) -> Option<&'static str> {
         .map(|(_, v)| *v)
 }
 
+/// Two more pictures on every list this charger has reported since the first one (`Depths` and `Vastness` once more).
+/// They are in no catalogue, stayed through every upload and every reset, and do not take the place for an own picture.
+pub const KEPT_IDS: &[&str] = &["B16A55", "49B661"];
+
+/// An own picture: the one an upload replaces.
+pub fn is_own_picture(id: &str) -> bool {
+    builtin_name(id).is_none() && !KEPT_IDS.iter().any(|k| k.eq_ignore_ascii_case(id))
+}
+
 /// Audit A17 URL policy (`wallpapers.py::_safe_url`):
 /// strictly `https://`, no userinfo, port None or 443, hostname strictly longer than `.ugreeniot.com`
 /// and ending with `.ugreeniot.com`.
@@ -825,7 +834,7 @@ pub async fn run_wallpaper_upload(
             steps,
             installed: false,
             acknowledged: false,
-            error: "uploaded image did not appear in UGREEN account wallpaper list".into(),
+            error: "The picture did not appear in the list of your UGREEN account. Try again later.".into(),
         });
     }
     steps.insert("listed", StepOutcome::Done);
@@ -842,8 +851,25 @@ pub async fn run_wallpaper_upload(
         ));
     }
 
-    gw.send_picture(&fresh_match.iot_id, &found_url, jpeg_bytes.len(), &found_wid, 0)
-        .await?;
+    match gw.send_picture(&fresh_match.iot_id, &found_url, jpeg_bytes.len(), &found_wid, 0).await {
+        Ok(_) => {}
+        // The instruction may have arrived: neither a success nor a failure, and it is not sent again
+        Err(err) if err.leaves_open() => {
+            steps.insert("instruct", StepOutcome::Uncertain);
+            return Ok(UploadOutcome {
+                wid: found_wid,
+                stage: UploadStage::Instructed,
+                steps,
+                installed: false,
+                acknowledged: false,
+                error: format!(
+                    "Not confirmed: {}. The charger may still fetch the picture; look at its wallpapers in a few minutes.",
+                    err.reason()
+                ),
+            });
+        }
+        Err(err) => return Err(err),
+    }
     steps.insert("instruct", StepOutcome::Done);
 
     // 7. Watch for EE 07 acknowledgement
@@ -870,7 +896,7 @@ pub async fn run_wallpaper_upload(
                     steps,
                     installed: false,
                     acknowledged: false,
-                    error: format!("charger rejected wallpaper download (EE 07 status 0x{:02X})", frame.data[0]),
+                    error: format!("The charger refused the picture (number {}). Its wallpapers are unchanged.", frame.data[0]),
                 });
             }
         }

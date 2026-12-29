@@ -69,6 +69,7 @@ pub struct AccountSessionManager {
     state: Mutex<StoredState>,
     refresh_lock: tokio::sync::Mutex<()>,
     retry_delay_s: f64,
+    unsaved: std::sync::atomic::AtomicBool,
 }
 
 impl AccountSessionManager {
@@ -81,6 +82,7 @@ impl AccountSessionManager {
             state: Mutex::new(initial),
             refresh_lock: tokio::sync::Mutex::new(()),
             retry_delay_s: crate::account::RETRY_DELAY_S,
+            unsaved: false.into(),
         })
     }
 
@@ -97,6 +99,7 @@ impl AccountSessionManager {
             state: Mutex::new(initial),
             refresh_lock: tokio::sync::Mutex::new(()),
             retry_delay_s,
+            unsaved: false.into(),
         })
     }
 
@@ -210,7 +213,19 @@ impl AccountSessionManager {
             &st.ended,
             st.serial,
         );
-        let _ = AccountSessionStore::save(&self.folder, &rec);
+        let failed = !matches!(AccountSessionStore::save(&self.folder, &rec), Ok(true));
+        self.unsaved.store(failed, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Signed in, but the next start will not know it.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn retry_saving(&self) {
+        if self.unsaved() {
+            self.persist_locked(&self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        }
     }
 
     pub fn status(&self) -> AccountStatus {

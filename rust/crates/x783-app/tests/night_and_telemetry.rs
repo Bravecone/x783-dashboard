@@ -305,13 +305,12 @@ fn missing_telemetry_is_not_zero_and_csv_logging_survives_a_restart() {
         s.csv_dir = csv.to_string_lossy().into_owned();
     });
     assert!(ctrl.telemetry.csv.is_some(), "enabled preference must start the writer");
-    assert_eq!(ctrl.peak_and_session_text(), "Peak — · No open session");
+    assert_eq!(ctrl.peak_and_session(), ("No readings in the last hour".to_string(), "No open session".to_string()));
     tx.send(connected()).unwrap();
     tx.send(ports(now_epoch_s(), 0)).unwrap();
     ctrl.tick();
-    let text = ctrl.peak_and_session_text();
-    assert_eq!(text, "Peak 0.0 W · No open session");
-    assert!(!text.contains('-'));
+    let (peak, session) = ctrl.peak_and_session();
+    assert_eq!((peak.as_str(), session.as_str()), ("Peak 0.0 W in the last hour", "No open session"));
 }
 
 #[test]

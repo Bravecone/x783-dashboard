@@ -12,8 +12,8 @@ use x783_core::port_state::format_duration;
 use x783_core::transport::TransportKind;
 
 use super::overview::{Window, time_label};
-use super::{Image, blend_rect_px, pixmap_to_image};
-use crate::appearance::ResolvedPalette;
+use super::{Image, PAUSED_BAND_RGB, blend_rect_px, missing_telemetry_tokens, pixmap_to_image};
+use crate::appearance::{ResolvedPalette, TransportDisplay};
 
 type Rgb = (u8, u8, u8);
 
@@ -97,15 +97,15 @@ fn stands_alone(at: &[f32], i: usize, spacing: f32) -> bool {
 }
 
 fn span_colour(kind: SpanKind, dark: bool) -> (Rgb, f32) {
+    let missing = missing_telemetry_tokens(dark);
     match (kind, dark) {
         (SpanKind::Read(TransportKind::Cloud), true) => ((38, 98, 86), 1.0),
         (SpanKind::Read(TransportKind::Cloud), false) => ((176, 217, 205), 1.0),
         (SpanKind::Read(TransportKind::Bluetooth), true) => ((40, 82, 130), 1.0),
         (SpanKind::Read(TransportKind::Bluetooth), false) => ((178, 206, 236), 1.0),
-        (SpanKind::Missing, true) => ((49, 57, 68), 0.45),
-        (SpanKind::Missing, false) => ((215, 222, 229), 0.55),
-        (SpanKind::Paused, true) => ((129, 140, 248), 0.26),
-        (SpanKind::Paused, false) => ((129, 140, 248), 0.24),
+        (SpanKind::Missing, _) => (missing.strip_fill_rgb, missing.strip_fill_alpha),
+        (SpanKind::Paused, true) => (PAUSED_BAND_RGB, 0.26),
+        (SpanKind::Paused, false) => (PAUSED_BAND_RGB, 0.24),
     }
 }
 
@@ -170,6 +170,17 @@ impl TransportHistory {
         })
     }
 
+    /// Whether the range contains a change of transport that was really made. The first connection, a reconnection over
+    /// the same transport, a change that failed, a new interval and missing readings are none.
+    pub fn has_change(&self) -> bool {
+        self.changes().next().is_some()
+    }
+
+    /// The history if `display` has it shown. The one rule for the Overview, the Flyout and their previews.
+    pub fn shown_by(self, display: TransportDisplay) -> Option<Self> {
+        display.shows(self.has_change()).then_some(self)
+    }
+
     fn kind_at(&self, ts: f64) -> Option<SpanKind> {
         if self.paused.iter().any(|&(a, b)| a <= ts && ts < b) {
             return Some(SpanKind::Paused);
@@ -205,7 +216,8 @@ impl TransportHistory {
         // Missing readings are hatched where the strip is high enough, so they never pass for a transport
         if h >= 8.0 * scale {
             let (pitch, line) = ((5.0 * scale).round() as i32, scale.round().max(1.0) as i32);
-            let (rgb, alpha) = if dark { ((129, 141, 156), 0.34) } else { ((110, 123, 138), 0.38) };
+            let missing = missing_telemetry_tokens(dark);
+            let (rgb, alpha) = (missing.strip_hatch_rgb, missing.strip_hatch_alpha);
             for s in self.spans.iter().filter(|s| s.kind == SpanKind::Missing) {
                 for row in 0..h as i32 {
                     for x in (px(s.start) as i32..px(s.end) as i32).filter(|x| (x + row).rem_euclid(pitch) < line) {
@@ -349,7 +361,7 @@ impl TransportHistory {
 
     /// One line for the reading that completed a change, for the graph's own tooltip.
     pub fn change_note(&self, c: &TransportChange) -> String {
-        format!("{} · {}", route(c), lower_first(&self.missing_text(c.completed.unwrap_or(c.requested))))
+        format!("{}, {}", route(c), lower_first(&self.missing_text(c.completed.unwrap_or(c.requested))))
     }
 
     /// Whether a mark at a change would cross a label that reaches `half` logical pixels to both sides.
@@ -372,7 +384,7 @@ impl TransportHistory {
         if let Some(done) = c.completed {
             let mut text = format!("{route}\n{requested}");
             if let Some(t) = c.connected {
-                text.push_str(&format!(" · connected {}", time_label(t, true)));
+                text.push_str(&format!("\nConnected {}", time_label(t, true)));
             }
             format!("{text}\nFirst reading {}\n{}", time_label(done, true), self.missing_text(done))
         } else if let Some(t) = c.abandoned {
@@ -380,7 +392,7 @@ impl TransportHistory {
             format!("{route} did not complete\n{requested}\nBack to {} {}\n{missing}", name(c.from), time_label(t, true))
         } else {
             let state = match c.connected {
-                Some(t) => format!("Connected {} · no reading yet", time_label(t, true)),
+                Some(t) => format!("Connected {}, no reading yet", time_label(t, true)),
                 None => "Not connected yet".into(),
             };
             format!("Switching to {}\n{requested}\n{state}", name(c.to))
@@ -395,7 +407,7 @@ impl TransportHistory {
         };
         let mut text = format!("{} {what}\n{}", name(l.transport), time_label(l.at, true));
         if let Some(t) = l.restored {
-            text.push_str(&format!(" · back {}", time_label(t, true)));
+            text.push_str(&format!(", back {}", time_label(t, true)));
         }
         format!("{text}\n{}", self.missing_text(l.at))
     }
@@ -405,7 +417,7 @@ impl TransportHistory {
             ConnectionEvent::Change(c) => self.change_text(c),
             ConnectionEvent::Loss(l) => self.loss_text(l),
             ConnectionEvent::Polling(p) => format!(
-                "{} polling changed\n{} · every {} s → {} s",
+                "{} polling changed\n{}\nFrom every {} s to every {} s",
                 name(p.transport),
                 time_label(p.at, true),
                 p.from_s,
@@ -423,8 +435,8 @@ impl TransportHistory {
             let others = self.events.iter().filter(near).count() - 1;
             let more = match others {
                 0 => String::new(),
-                1 => "\n1 more event here · choose a shorter range".into(),
-                n => format!("\n{n} more events here · choose a shorter range"),
+                1 => "\n1 more event here. Choose a shorter range.".into(),
+                n => format!("\n{n} more events here. Choose a shorter range."),
             };
             return self.event_text(e) + &more;
         }
@@ -463,7 +475,8 @@ impl TransportHistory {
     }
 }
 
-fn lower_first(s: &str) -> String {
+/// For a sentence that goes on inside another one.
+pub fn lower_first(s: &str) -> String {
     let mut chars = s.chars();
     chars.next().map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect())
 }

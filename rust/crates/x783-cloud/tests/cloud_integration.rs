@@ -31,7 +31,7 @@ use x783_cloud::{
     CloudTiming, GatewayClient, GatewayLinkOutcome, GatewaySessionState, HttpRequest, HttpResponse,
     HttpTransport, MatchKind, MatchedCharger, RegistrationCheck, ReqwestTransport,
     StoredCloudSession, UploadStage, WallpaperAdjust, WriteOutcomeStage, account_tag, as_screen,
-    as_stored, download_checked_ugreen, mask_email, prepare_wallpaper, run_wallpaper_upload,
+    as_stored, download_checked_ugreen, prepare_wallpaper, run_wallpaper_upload,
 };
 use x783_core::connectivity::P_OFFLINE;
 use x783_core::dpapi::CloudSessionStore;
@@ -997,7 +997,6 @@ async fn auth_broker_proactively_refreshes_under_660s_and_isolates_eviction_from
 
     let mgr = AccountSessionManager::with_retry_delay(tmp.path(), tr, 0.0);
     let broker = AuthBroker::new(mgr);
-    assert_eq!(mask_email("owner@example.com"), "ow•••@example.com");
 
     // 1. Standard AccountOperation accepts 400 s window without extra refresh.
     let m1 = broker
@@ -1272,7 +1271,7 @@ async fn cloud_engine_never_sends_a_write_kept_over_a_connection_loss() {
     assert!(engine.request_clock_sync().is_err());
 
     engine.connect();
-    let (mut requested, mut lost, mut back, mut outcomes, mut clocks) = (false, false, false, Vec::new(), 0);
+    let (mut requested, mut lost, mut back, mut outcomes, mut clocks) = (false, false, false, Vec::new(), Vec::new());
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline && !back {
         if checking.load(Ordering::SeqCst) && !requested {
@@ -1290,7 +1289,7 @@ async fn cloud_engine_never_sends_a_write_kept_over_a_connection_loss() {
                 lost |= requested && state == ConnState::Reconnecting;
             }
             Ok(CloudEvent::WriteOutcome { stage, detail, .. }) => outcomes.push((stage, detail)),
-            Ok(CloudEvent::ClockInit(rec)) if rec.reason == "manual" => clocks += 1,
+            Ok(CloudEvent::ClockInit(rec)) if rec.reason == "manual" => clocks.push(format!("{}: {}", rec.status, rec.detail)),
             _ => {}
         }
     }
@@ -1299,7 +1298,7 @@ async fn cloud_engine_never_sends_a_write_kept_over_a_connection_loss() {
     while let Ok(ev) = rx.try_recv() {
         match ev {
             CloudEvent::WriteOutcome { stage, detail, .. } => outcomes.push((stage, detail)),
-            CloudEvent::ClockInit(rec) if rec.reason == "manual" => clocks += 1,
+            CloudEvent::ClockInit(rec) if rec.reason == "manual" => clocks.push(format!("{}: {}", rec.status, rec.detail)),
             _ => {}
         }
     }
@@ -1309,5 +1308,431 @@ async fn cloud_engine_never_sends_a_write_kept_over_a_connection_loss() {
     // The first one is the engine's own "sending" message, if it reports one
     outcomes.retain(|(stage, _)| *stage != WriteOutcomeStage::Applying);
     assert_eq!(outcomes, [expected]);
-    assert_eq!((sets.load(Ordering::SeqCst), clocks), (0, 0), "nothing was written after reconnecting");
+    assert_eq!(sets.load(Ordering::SeqCst), 0, "nothing was written after reconnecting");
+    assert_eq!(clocks, ["failed: not sent: the connection was interrupted"], "one result, also for the clock");
+}
+
+// ----------------------------------------------------------------- Every accepted change ends in one result
+
+/// What reaches the simulated charger, in order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wire {
+    Status,
+    Query(u8),
+    Set(u8),
+}
+
+/// Decides per request, with everything that happened before it, whether it fails.
+type Fault = dyn Fn(Wire, &[Wire]) -> Option<CloudError> + Send + Sync;
+
+/// A connected engine and a charger that acknowledges and applies brightness and mode.
+struct Bench {
+    engine: CloudEngine,
+    rx: tokio::sync::mpsc::UnboundedReceiver<CloudEvent>,
+    wire: Arc<Mutex<Vec<Wire>>>,
+    _tmp: TempDir,
+}
+
+impl Bench {
+    async fn new(fault: impl Fn(Wire, &[Wire]) -> Option<CloudError> + Send + Sync + 'static) -> Self {
+        Self::timed(fast_timing(), fault).await
+    }
+
+    async fn timed(timing: CloudTiming, fault: impl Fn(Wire, &[Wire]) -> Option<CloudError> + Send + Sync + 'static) -> Self {
+        let fault: Box<Fault> = Box::new(fault);
+        let wire = Arc::new(Mutex::new(Vec::new()));
+        let log = wire.clone();
+        let state = Mutex::new((hex::decode(sample_aa01_hex(80, &["FCA4BD"])).unwrap(), String::new()));
+        let now_ms = (x783_cloud::account::now_epoch_s() * 1000.0) as i64 + 60_000;
+        let tr = MockTransport::new(move |req| {
+            let body: Value = serde_json::from_slice(req.body.as_deref().unwrap_or(b"{}")).unwrap_or_default();
+            let mut st = state.lock().unwrap();
+            let step = if req.url.ends_with("/client/thing/status/get") {
+                Some(Wire::Status)
+            } else if req.url.ends_with("/client/thing/properties/set") {
+                let sent = hex::decode(body["params"]["items"]["PT_data"].as_str().unwrap()).unwrap();
+                Some(if sent[0] == SOF_SET { Wire::Set(sent[1]) } else { Wire::Query(sent[1]) })
+            } else {
+                None
+            };
+            if let Some(step) = step {
+                let mut log = log.lock().unwrap();
+                let failed = fault(step, &log);
+                log.push(step);
+                match failed {
+                    // The charger does not answer: the place for replies keeps nothing that fits
+                    Some(CloudError::Busy(_)) => {
+                        st.1.clear();
+                        return Ok(json_ok(serde_json::json!({ "code": 200, "data": {} })));
+                    }
+                    Some(err) => return Err(err),
+                    None => {}
+                }
+            }
+            match step {
+                Some(Wire::Status) => {
+                    return Ok(json_ok(serde_json::json!({ "code": 200, "data": { "status": 1 } })));
+                }
+                Some(Wire::Query(cmd)) => {
+                    st.1 = if cmd == 0x01 { hex::encode_upper(&st.0) } else { sample_aa06_hex(940) };
+                }
+                Some(Wire::Set(cmd)) => {
+                    let sent = hex::decode(body["params"]["items"]["PT_data"].as_str().unwrap()).unwrap();
+                    let mut data = st.0[4..st.0.len() - 2].to_vec();
+                    let payload = &sent[4..sent.len() - 2];
+                    match cmd {
+                        0x04 => data[4..4 + payload.len()].copy_from_slice(payload),
+                        0x01 => data[2] = payload[0],
+                        _ => {}
+                    }
+                    st.0 = build_frame(SOF_QUERY, 0x01, &data).unwrap();
+                    st.1 = hex::encode_upper(build_frame(SOF_SET, cmd, &[0]).unwrap());
+                }
+                None => {}
+            }
+            Ok(json_ok(serde_json::json!({
+                "code": 200,
+                "data": { "propertyMap": { "PT_data": [{ "value": st.1, "time": now_ms }] } }
+            })))
+        });
+        let tmp = TempDir::new().unwrap();
+        let stored = StoredCloudSession {
+            region: "america".into(),
+            account: account_tag("america", "user1"),
+            address: "AA:BB:CC:DD:EE:01".into(),
+            iot_id: "iot-1".into(),
+            name: "Desk X783".into(),
+            device_code: "SN001".into(),
+            chargers: vec![],
+            gateway: sample_gw_state("tok_ok", "ref_ok", 1),
+        };
+        CloudSessionStore::save(tmp.path(), &stored.to_json_map()).unwrap();
+        let (mut engine, rx) = CloudEngine::new(
+            tokio::runtime::Handle::current(),
+            tmp.path(),
+            tr,
+            None,
+            "AA:BB:CC:DD:EE:01",
+            timing,
+        );
+        engine.set_cloud_mode_control_enabled(true);
+        engine.connect();
+        Self { engine, rx, wire, _tmp: tmp }
+    }
+
+    /// Events until one fits, and whether it came in time.
+    async fn until(&mut self, mut fits: impl FnMut(&CloudEvent) -> bool) -> (Vec<CloudEvent>, bool) {
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, self.rx.recv()).await {
+            seen.push(ev);
+            if fits(seen.last().unwrap()) {
+                return (seen, true);
+            }
+        }
+        (seen, false)
+    }
+
+    /// Connected, and the automatic clock of the connection is done.
+    async fn settled(&mut self) {
+        let (seen, ok) = self.until(|e| matches!(e, CloudEvent::ClockInit(r) if r.status == "accepted")).await;
+        assert!(ok, "never settled: {seen:?}");
+    }
+
+    /// Results of a change that are final, seen for a while so that a second one would be noticed.
+    async fn results(&mut self) -> Vec<(String, WriteOutcomeStage, String)> {
+        let mut out = Vec::new();
+        let is_final = |e: &CloudEvent| matches!(e, CloudEvent::WriteOutcome { stage, .. } if *stage != WriteOutcomeStage::Applying);
+        let (mut seen, _) = self.until(is_final).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while let Ok(ev) = self.rx.try_recv() {
+            seen.push(ev);
+        }
+        for ev in seen {
+            if let CloudEvent::WriteOutcome { kind, stage, detail } = ev
+                && stage != WriteOutcomeStage::Applying
+            {
+                out.push((kind, stage, detail));
+            }
+        }
+        out
+    }
+
+    fn sets(&self, cmd: u8) -> usize {
+        self.wire.lock().unwrap().iter().filter(|w| **w == Wire::Set(cmd)).count()
+    }
+}
+
+fn errors() -> Vec<CloudError> {
+    vec![
+        CloudError::Network { kind: "ConnectError".into() },
+        CloudError::Service { status: 503, code: 0, detail: String::new() },
+        CloudError::RateLimited { code: 429 },
+    ]
+}
+
+/// F11: an error at the query before a change. Nothing was sent, and that is the one result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_before_a_change_ends_it_as_not_sent() {
+    for err in errors() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let (gate, what) = (armed.clone(), err.clone());
+        let mut b = Bench::new(move |w, _| {
+            (w == Wire::Query(0x01) && gate.swap(false, Ordering::SeqCst)).then(|| what.clone())
+        })
+        .await;
+        b.settled().await;
+        // The routine query of the state would take the fault; the engine is held while both are set
+        b.engine.set_quiet(Some(QuietMode::Dark), 300.0);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        armed.store(true, Ordering::SeqCst);
+        b.engine.request_mode_change(1, None);
+        let got = b.results().await;
+        assert_eq!(got.len(), 1, "{err:?}: {got:?}");
+        assert_eq!((got[0].0.as_str(), got[0].1), ("mode", WriteOutcomeStage::Failed), "{got:?}");
+        assert!(got[0].2.starts_with("not sent: "), "{got:?}");
+        assert_eq!(b.sets(0x04), 0);
+        assert!(b.engine.shutdown(2.0, false));
+    }
+}
+
+/// F11: an error at the read-back. The charger may have changed, nothing is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_after_a_change_ends_it_as_not_confirmed() {
+    for err in errors() {
+        for (cmd, kind) in [(0x04u8, "mode"), (0x01, "brightness")] {
+            let used = AtomicBool::new(false);
+            let what = err.clone();
+            let mut b = Bench::new(move |w, before| {
+                (w == Wire::Query(0x01) && before.contains(&Wire::Set(cmd)) && !used.swap(true, Ordering::SeqCst))
+                    .then(|| what.clone())
+            })
+            .await;
+            b.settled().await;
+            if kind == "mode" {
+                b.engine.request_mode_change(1, None);
+            } else {
+                b.engine.request_brightness(40);
+            }
+            let got = b.results().await;
+            assert_eq!(got.len(), 1, "{err:?}: {got:?}");
+            assert_eq!((got[0].0.as_str(), got[0].1), (kind, WriteOutcomeStage::Unknown), "{got:?}");
+            assert!(got[0].2.starts_with("not confirmed: "), "{got:?}");
+            assert_eq!(b.sets(cmd), 1, "never sent again");
+            assert!(b.engine.shutdown(2.0, false));
+        }
+    }
+}
+
+/// F17: after an error the connection is reported again, and changes work again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_connection_is_reported_again_after_an_error() {
+    for err in errors() {
+        let faults = Arc::new(AtomicUsize::new(0));
+        let (left, what) = (faults.clone(), err.clone());
+        let mut b = Bench::new(move |_, _| {
+            left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok().then(|| what.clone())
+        })
+        .await;
+        b.settled().await;
+        // Two in a row: the first network error alone is a quick retry without a change of state
+        faults.store(2, Ordering::SeqCst);
+        let (seen, ok) = b.until(|e| matches!(e, CloudEvent::StateChanged { state: ConnState::Reconnecting, .. })).await;
+        assert!(ok, "{err:?}: {seen:?}");
+        let (seen, ok) = b.until(|e| matches!(e, CloudEvent::StateChanged { state: ConnState::Connected, .. })).await;
+        assert!(ok, "{err:?}: never connected again, although {} events followed", seen.len());
+        b.engine.request_brightness(40);
+        let got = b.results().await;
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].1, WriteOutcomeStage::Confirmed, "{got:?}");
+        assert_eq!(b.sets(0x06), 1, "the clock was accepted before; an error of the service is no reason to set it again");
+        assert!(b.engine.shutdown(2.0, false));
+    }
+}
+
+/// F16: an error while the clock is set, before it and at the sending. One result, and it is set later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clock_is_set_after_an_error_and_every_attempt_has_a_result() {
+    for err in errors() {
+        // Before: the query of the clock is the second one for the state, after the one of the connection
+        let what = err.clone();
+        let mut b = Bench::new(move |w, before| {
+            (w == Wire::Query(0x01) && before.iter().filter(|x| **x == Wire::Query(0x01)).count() == 1).then(|| what.clone())
+        })
+        .await;
+        let (seen, ok) = b.until(|e| matches!(e, CloudEvent::ClockInit(_))).await;
+        assert!(ok, "{err:?}: no result for the clock: {seen:?}");
+        let Some(CloudEvent::ClockInit(rec)) = seen.last() else { unreachable!() };
+        assert_eq!(rec.status, "failed", "{rec:?}");
+        assert!(rec.detail.starts_with("not sent: "), "{rec:?}");
+        b.settled().await;
+        assert_eq!(b.sets(0x06), 1);
+        assert!(b.engine.shutdown(2.0, false));
+
+        // At the sending: it may have arrived
+        let what = err.clone();
+        let mut b = Bench::new(move |w, before| {
+            (w == Wire::Set(0x06) && !before.contains(&w)).then(|| what.clone())
+        })
+        .await;
+        let (seen, ok) = b.until(|e| matches!(e, CloudEvent::ClockInit(_))).await;
+        assert!(ok, "{err:?}: no result for the clock: {seen:?}");
+        let Some(CloudEvent::ClockInit(rec)) = seen.last() else { unreachable!() };
+        assert_eq!(rec.status, "unknown", "{rec:?}");
+        assert!(rec.detail.starts_with("not confirmed: "), "{rec:?}");
+        assert!(!b.engine.clock_sync_busy());
+        assert!(b.engine.request_clock_sync().is_ok());
+        let (seen, ok) = b.until(|e| matches!(e, CloudEvent::ClockInit(r) if r.status == "accepted")).await;
+        assert!(ok, "{err:?}: the clock is blocked: {seen:?}");
+        assert!(b.engine.shutdown(2.0, false));
+    }
+}
+
+/// Ending the connection while a change is on its way: one result, not silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_the_connection_ends_a_change_with_one_result() {
+    for before_sending in [true, false] {
+        let hold = Arc::new(AtomicBool::new(false));
+        let held = hold.clone();
+        let mut b = Bench::new(move |w, _| {
+            let here = if before_sending { Wire::Query(0x01) } else { Wire::Set(0x04) };
+            if w == here && held.swap(false, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(250));
+                return Some(CloudError::Cancelled);
+            }
+            None
+        })
+        .await;
+        b.settled().await;
+        b.engine.set_quiet(Some(QuietMode::Dark), 300.0);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        hold.store(true, Ordering::SeqCst);
+        b.engine.request_mode_change(1, None);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(b.engine.stop_worker_async(2.0).await);
+        let got = b.results().await;
+        assert_eq!(got.len(), 1, "{got:?}");
+        let want = if before_sending { WriteOutcomeStage::Failed } else { WriteOutcomeStage::Unknown };
+        assert_eq!(got[0].1, want, "{got:?}");
+    }
+}
+
+/// F13
+#[tokio::test]
+async fn a_session_that_cannot_be_saved_is_known_and_saved_later() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh_jwt = make_jwt(2_100_000_000);
+    let fresh_jwt_c = fresh_jwt.clone();
+    let tr: Arc<dyn HttpTransport> = MockTransport::new(move |req| {
+        if req.url.contains("/app/v1/user/security/refreshToken") {
+            return Ok(json_ok(serde_json::json!({
+                "code": 100000,
+                "data": {
+                    "token": format!("Bearer {fresh_jwt_c}"),
+                    "refreshToken": "new_refresh_tok_2"
+                }
+            })));
+        }
+        Ok(json_ok(serde_json::json!({ "code": 100000, "data": {} })))
+    });
+
+    // Seed an expired app session so `AccountSessionManager::ensure` forces a refresh.
+    let expired_rec = x783_cloud::account::session_to_record(
+        AccountIdentity::App,
+        "america",
+        "owner@example.com",
+        Some(&AccountSession {
+            token: make_jwt(1_000_000_000),
+            user_id: "user1".into(),
+            country_code: "US".into(),
+            expires_at: 1_000_000_000.0,
+            refresh_token: "old_refresh_tok_1".into(),
+        }),
+        "",
+        1,
+    );
+    x783_core::dpapi::AccountSessionStore::save(tmp.path(), &expired_rec).unwrap();
+
+    // A folder in the place of the temporary file: nothing can be saved until it is gone
+    let blocker = tmp.path().join("account-session.bin.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let mgr = AccountSessionManager::with_retry_delay(tmp.path(), tr.clone(), 0.0);
+    assert!(!mgr.unsaved());
+    mgr.ensure(None, None, AccountIdentity::App, None).await.expect("signed in all the same");
+    assert!(mgr.unsaved());
+    mgr.retry_saving();
+    assert!(mgr.unsaved());
+    std::fs::remove_dir(&blocker).unwrap();
+    mgr.retry_saving();
+    assert!(!mgr.unsaved());
+    let again = AccountSessionManager::with_retry_delay(tmp.path(), tr, 0.0);
+    assert_eq!(again.status().expires_at, mgr.status().expires_at, "the renewed one was saved");
+
+    // The Cloud session
+    let mut b = Bench::new(|_, _| None).await;
+    b.settled().await;
+    let blocker = b._tmp.path().join("cloud-session.bin.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    b.engine.merge_account_chargers(vec![]);
+    assert!(b.engine.session_unsaved());
+    std::fs::remove_dir(&blocker).unwrap();
+    b.engine.retry_saving_session();
+    assert!(!b.engine.session_unsaved());
+    assert!(b.engine.stop_worker_async(2.0).await);
+}
+
+/// The charger now and then does not answer a query (3 of 24 changes on 29 December). A question may be asked again:
+/// it changes nothing. The command itself is sent once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_query_without_an_answer_is_asked_once_more_around_a_change() {
+    for after_the_command in [false, true] {
+        let armed = Arc::new(AtomicBool::new(false));
+        let gate = armed.clone();
+        let mut b = Bench::new(move |w, before| {
+            let here = w == Wire::Query(0x01) && before.contains(&Wire::Set(0x01)) == after_the_command;
+            (here && gate.swap(false, Ordering::SeqCst)).then(|| CloudError::Busy("silent".into()))
+        })
+        .await;
+        b.settled().await;
+        b.engine.set_quiet(Some(QuietMode::Dark), 300.0);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        armed.store(true, Ordering::SeqCst);
+        b.engine.request_brightness(40);
+        let got = b.results().await;
+        assert!(!armed.load(Ordering::SeqCst), "the silence came");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].1, WriteOutcomeStage::Confirmed, "after the command: {after_the_command}, {got:?}");
+        assert_eq!(b.sets(0x01), 1, "the command is never repeated");
+        assert!(b.engine.shutdown(2.0, false));
+    }
+}
+
+/// A change asked for while the engine is talking must not wait until the next reading is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_asked_for_during_a_query_is_sent_at_once() {
+    let (armed, talking) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (gate, seen) = (armed.clone(), talking.clone());
+    let timing = CloudTiming { state_every_s: 60.0, status_every_s: 60.0, ..fast_timing() };
+    let mut b = Bench::timed(timing, move |w, _| {
+        if w == Wire::Query(0x06) && gate.swap(false, Ordering::SeqCst) {
+            seen.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        None
+    })
+    .await;
+    b.settled().await;
+    b.engine.set_poll_interval(2.0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    armed.store(true, Ordering::SeqCst);
+    while !talking.load(Ordering::SeqCst) {
+        // Not a timer of the runtime: the slow answer blocks one of its two threads
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = Instant::now();
+    b.engine.request_brightness(40);
+    let (seen, ok) = b.until(|e| matches!(e, CloudEvent::WriteOutcome { stage: WriteOutcomeStage::Confirmed, .. })).await;
+    assert!(ok, "{seen:?}");
+    assert!(asked.elapsed() < Duration::from_millis(1200), "it waited {:?}", asked.elapsed());
+    assert!(b.engine.shutdown(2.0, false));
 }

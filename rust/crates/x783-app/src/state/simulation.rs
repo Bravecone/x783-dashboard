@@ -38,14 +38,23 @@ impl AppController {
         }
     }
 
-    pub(super) fn install_simulated_wallpaper(&mut self, id: &str) {
+    pub(super) fn install_simulated_wallpaper(&mut self, id: &str, jpeg: &[u8]) {
         if let Some(e) = self.simulation_mut() {
+            if e.pictures.is_none() {
+                e.pictures = tempfile::TempDir::new().ok();
+            }
+            if let Some(dir) = &e.pictures {
+                let _ = download_and_cache_preview_sync_write(dir.path(), id, jpeg, 0);
+            }
             e.install_wallpaper(id);
         }
     }
 
     /// An upload belongs to the charger it was made for, real or simulated.
     fn forget_wallpaper_upload(&mut self) {
+        self.wallpaper_thumbs.clear();
+        self.wallpaper_screen_rgb.clear();
+        self.last_tft_cache = None;
         self.wp_replace = None;
         self.wp_last_uploaded_id.clear();
         self.wp_last_uploaded_md5.clear();
@@ -145,6 +154,7 @@ impl AppController {
         self.stored_wallpapers = real.stored_wallpapers;
         self.forget_wallpaper_upload();
         self.mode_busy = false;
+        self.mode_change = None;
         self.confirm_mode = -1;
         self.simulation_notice.clear();
         self.y_scale_tracker.reset();
@@ -177,6 +187,8 @@ impl AppController {
         if !self.ble_probe.stop(7.0) {
             return Err("The Bluetooth check is still stopping. Try again in a few seconds.".into());
         }
+        self.ble_probe_busy = false;
+        self.ble_check.cancel_active();
         let was_connected = self.transport.as_backend().state() != ConnState::Disconnected;
         let bluetooth = matches!(self.transport, ActiveTransport::Bluetooth(_));
         let backend = self.transport.as_backend_mut();
@@ -187,6 +199,8 @@ impl AppController {
             return Err(format!("{} {RELEASE_ACTION}", self.unreleased_ble_reason));
         }
         netpolicy::set_cloud_allowed(false);
+        self.finish_open_changes();
+        self.mode_change = None;
         self.cloud_rx = None;
         self.ble_rx = None;
         self.ble_rssi = None;
@@ -267,5 +281,27 @@ impl AppController {
         let mono = self.started_at.elapsed().as_secs_f64();
         self.on_conn_state(ConnState::Disconnected, "transport switched", mono, now);
         self.push_log(format!("Switched transport to {}", kind.display_name()));
+    }
+
+    /// Put a simulated Cloud charger into/out of `P_OFFLINE` (status 3) so Dashboard and Flyout
+    /// exercise the full real `UiHealth::Unavailable` presentation path without synthetic UI overrides.
+    pub fn set_simulated_cloud_offline(&mut self, offline: bool) {
+        let now = self.now();
+        let mono = self.started_at.elapsed().as_secs_f64();
+        let Some(sim) = self.simulation_mut() else {
+            return;
+        };
+        if offline {
+            sim.cloud_offline_since = Some(now);
+            self.on_conn_state(
+                ConnState::Reconnecting,
+                "charger offline in the UGREEN cloud (status 3); checking again in 60 s",
+                mono,
+                now,
+            );
+        } else {
+            sim.cloud_offline_since = None;
+            self.on_conn_state(ConnState::Connected, "connected via UGREEN Cloud", mono, now);
+        }
     }
 }
