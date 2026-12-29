@@ -4,7 +4,8 @@ Development versions. None of them was released.
 
 **In short, since r5.5.0:** a new setup window that has paired a factory-reset charger several times, a new Flyout, honest wording for every state of the connection, a clear result for every change, and a series of tests on the real charger with the corrections it led to.
 
-## Unreleased
+## 2.0.0-r5.6.14 (30 December 2026)
+Release candidate. Nothing else changed since r5.6.13.
 * Adopt the MIT licence for original project source and add attribution to Bravecone. Third-party components retain their respective licences.
 * *System*, *About*, the version data of the program and the crates name the author and the MIT licence. `Build-Package.ps1` puts `LICENSE.txt` into the portable ZIP.
 

@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use x783_core::config::{APP_DIR_NAME, config_dir, dev_config_dir, set_development, shared_local_dir};
 
 pub const APP_NAME: &str = "UGREEN X783 Dashboard";
-pub const APP_VERSION: &str = "2.0.0-r5.6.13";
-pub const SOURCE_DIGEST: &str = "rust-r5.6.13";
+pub const APP_VERSION: &str = "2.0.0-r5.6.14";
+pub const SOURCE_DIGEST: &str = "rust-r5.6.14";
 pub const PROD_APP_USER_MODEL_ID: &str = "X783Dashboard.App";
 pub const DEV_APP_USER_MODEL_ID: &str = "X783Dashboard.App.Dev";
 
