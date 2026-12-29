@@ -4,7 +4,7 @@
 //   2. QuickFlyoutWindow   — Compact 440x608 DPI-adaptive zero-clipping tray popover (lazy + drop-on-hide)
 //   3. FullDashboardWindow — 960x648 on-demand 4-tab bench instrument (lazy + drop-on-close)
 
-import { ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { AboutSlint, ComboBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
 import { Notice, ReadingAge, SheetButton,
     AccountDeviceData,
     ChargerDisplayData,
@@ -707,6 +707,8 @@ export component FullDashboardWindow inherits Window {
     in property <string> build-version: "v2.0.0-r5.3.5";
     in property <string> dev-badge: "";
     in property <string> build-profile-text: "";
+    in property <bool> licences-available; // LICENSES.txt lies beside the program
+    callback open-licences();
     in property <bool> is-demo: false;
     in property <string> simulation-name;
     // Development simulator (only offered by builds that contain it)
@@ -3291,6 +3293,25 @@ export component FullDashboardWindow inherits Window {
                         font-size: 9.5px;
                         color: pal.quiet;
                         overflow: elide;
+                    }
+
+                    Rectangle { height: 1px; background: pal.rule; }
+
+                    // About. The licence of Slint asks for its own widget in a place that is reachable from the menu
+                    Text { text: "About"; font-size: 11px; font-weight: 600; color: pal.ink; }
+                    Text {
+                        text: "X783 Dashboard is an independent, unofficial app. It is not made, endorsed or supported by UGREEN. UGREEN and Nexode are trademarks of their owner. It comes without warranty.";
+                        font-size: 10px;
+                        color: pal.quiet;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: space-between;
+                        AboutSlint { width: 160px; }
+                        if root.licences-available : VerticalLayout {
+                            alignment: center;
+                            PushButton { pal: root.pal; text: "Licences"; clicked => { root.open-licences(); } }
+                        }
                     }
                 }
                 }

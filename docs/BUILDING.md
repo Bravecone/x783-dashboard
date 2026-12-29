@@ -22,6 +22,7 @@ The result is one file, `rust\target\release\x783-app.exe`.
 
 `cargo build` writes the folders of your PC, including your Windows user name, into the program. For a program that you give to somebody else, use
 `pwsh -File .\rust\tools\Build-Distribution.ps1` (PowerShell 7, from the top folder). It leaves them out and searches the result; the program is in `rust\target\distribution\x86_64-pc-windows-msvc\release`. It also links the C runtime in, so that the program starts on a PC without the Visual C++ runtime. Icon and version data need `rc.exe` of the Windows SDK.
+`rust\tools\Build-Package.ps1` then puts it into a ZIP with a README and the licences of all components.
 
 ## Run
 ```powershell

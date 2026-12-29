@@ -39,8 +39,8 @@ use x783_app::win_platform::{
     PowerResumeWatcher, TRAY_MENU_H, TRAY_MENU_W, TRAY_WINDOW_CLASS, TrayEvent, TraySubclass,
     WindowIconGuard, allow_set_foreground, any_process_window_visible_unminimized, bring_to_front,
     compute_tray_menu_placement, current_process_metrics, cursor_position, double_click_time_ms,
-    flyout_placement_at, foreground_window, is_mouse_down_outside_window, mib, open_folder_in_explorer,
-    outside_click_triggered, own_window_of_class, pick_color, pick_file, popup_foreground_closes,
+    flyout_placement_at, foreground_window, is_mouse_down_outside_window, licences_file, mib,
+    open_folder_in_explorer, open_text_file, outside_click_triggered, own_window_of_class, pick_color, pick_file, popup_foreground_closes,
     prime_mouse_button_state, restore_and_bring_to_front, set_app_user_model_id, set_window_dark_titlebar,
     set_window_rounded_corners, subclass_tray_window, sync_process_dwm_titlebar,
     tray_single_click_delay_ms_from, work_area_at_point,
@@ -925,6 +925,17 @@ fn wire_dashboard_callbacks(
     {
         let os = open_setup.clone();
         dash.on_open_setup(move || os());
+    }
+    {
+        let c = ctrl.clone();
+        let rf = refresh_all.clone();
+        dash.set_licences_available(licences_file().is_some());
+        dash.on_open_licences(move || {
+            if !licences_file().is_some_and(|f| open_text_file(&f)) {
+                c.borrow_mut().licences_did_not_open();
+                rf();
+            }
+        });
     }
     {
         let c = ctrl.clone();

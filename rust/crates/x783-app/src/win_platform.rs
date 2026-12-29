@@ -335,6 +335,23 @@ pub fn open_folder_in_explorer(_path: &Path) -> bool {
     false
 }
 
+/// The licences of the components, which the package puts beside the program.
+pub fn licences_file() -> Option<std::path::PathBuf> {
+    let file = std::env::current_exe().ok()?.with_file_name("LICENSES.txt");
+    file.is_file().then_some(file)
+}
+
+/// Show a text file with the program Windows uses for it.
+#[cfg(windows)]
+pub fn open_text_file(path: &Path) -> bool {
+    path.is_file() && std::process::Command::new("explorer.exe").arg(path.as_os_str()).spawn().is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn open_text_file(_path: &Path) -> bool {
+    false
+}
+
 /// Show a native Windows Open File dialog (`GetOpenFileNameW`) for picking an image or APK file, modal to the
 /// window `owner`.
 ///

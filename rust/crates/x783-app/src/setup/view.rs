@@ -133,7 +133,7 @@ fn page(s: &SetupFlowState, signed_in: bool) -> Page {
         SetupStep::Welcome => Page {
             title: "Set up a charger",
             text: "What do you want to do?",
-            effect: "Nothing is connected or changed yet.",
+            effect: "Nothing is connected or changed yet. This is an independent app, not made or supported by UGREEN.",
             button: "Continue",
             ready: s.journey.is_some(),
             ..Page::default()

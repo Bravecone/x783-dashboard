@@ -4,6 +4,11 @@ Development versions. None of them was released.
 
 **In short, since r5.5.0:** a new setup window that has paired a factory-reset charger several times, a new Flyout, honest wording for every state of the connection, a clear result for every change, and a series of tests on the real charger with the corrections it led to.
 
+## 2.0.0-r5.6.13 (30 December 2026)
+* *System* says that the app is unofficial, shows that it is made with Slint, and opens the licences of the components. The first page of the setup says it as well.
+* `Build-Package.ps1` makes a portable ZIP with a README and all licence texts. It was started in Windows Sandbox, a Windows without developer tools. **No program has been released.**
+* A test of the clock no longer fails now and then; the program was right.
+
 ## 2.0.0-r5.6.12 (29 December 2026)
 Corrections from a day of tests with the real charger (r5.6.11 and r5.6.12):
 * A change asked for while the app is talking to the charger is sent at once instead of up to ten seconds later.

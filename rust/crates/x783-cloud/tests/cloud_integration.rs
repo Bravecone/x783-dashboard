@@ -1581,9 +1581,24 @@ async fn the_clock_is_set_after_an_error_and_every_attempt_has_a_result() {
         assert_eq!(rec.status, "unknown", "{rec:?}");
         assert!(rec.detail.starts_with("not confirmed: "), "{rec:?}");
         assert!(!b.engine.clock_sync_busy());
-        assert!(b.engine.request_clock_sync().is_ok());
-        let (seen, ok) = b.until(|e| matches!(e, CloudEvent::ClockInit(r) if r.status == "accepted")).await;
-        assert!(ok, "{err:?}: the clock is blocked: {seen:?}");
+        // The connection may be interrupted by the error at any moment from here: then the request is
+        // refused, or ends as not sent, and is made again as a person would
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            assert!(tokio::time::Instant::now() < deadline, "{err:?}: the clock is blocked");
+            if b.engine.request_clock_sync().is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                continue;
+            }
+            let (seen, ok) = b.until(|e| matches!(e, CloudEvent::ClockInit(_))).await;
+            assert!(ok, "{err:?}: no result for the clock: {seen:?}");
+            let Some(CloudEvent::ClockInit(rec)) = seen.last() else { unreachable!() };
+            if rec.status == "accepted" {
+                break;
+            }
+            assert_eq!(rec.detail, "not sent: the connection was interrupted", "{rec:?}");
+        }
+        assert_eq!(b.sets(0x06), 2, "the one that was not confirmed, and the one asked for");
         assert!(b.engine.shutdown(2.0, false));
     }
 }

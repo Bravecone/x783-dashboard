@@ -304,6 +304,11 @@ impl AppController {
         self.raise_notice(NoticeKind::Folder, text.into(), Some(60.0));
     }
 
+    pub fn licences_did_not_open(&mut self) {
+        let text = "The licences could not be opened. They are in the file LICENSES.txt beside the program.";
+        self.raise_notice(NoticeKind::Folder, text.into(), Some(60.0));
+    }
+
     pub(super) fn tick_notices(&mut self, now: f64) {
         self.notices.retain(|n| n.until.is_none_or(|u| now < u));
         if self.unsaved.next.is_some_and(|t| Instant::now() >= t) {

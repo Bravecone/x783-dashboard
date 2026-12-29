@@ -8,7 +8,8 @@ No dates are promised.
 | Appearance Studio, Display & Night Studio | Done |
 | Clear messages for every failure: what happened, why if it is known, and what to do | Done |
 | [Tests on the real charger](HARDWARE_STATUS.md) | Done, with a few cases left |
-| Licence, and a portable ZIP with all licence texts | Before a first release |
+| Portable ZIP with all licence texts, started on a Windows without developer tools | Prepared, not released |
+| Licence | Before a first release |
 
 Ideas, not decided: a summary of past nights that survives a restart, a richer export of recordings, other languages.
 

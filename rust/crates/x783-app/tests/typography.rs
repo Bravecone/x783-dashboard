@@ -39,3 +39,17 @@ fn no_middle_dot_separates_what_the_user_reads() {
     }
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// Two duties that a change of the interface must not lose: the app says that it is not UGREEN's, on the System page and at
+/// the start of setup, and Slint's own widget stands beside it (its royalty-free licence).
+#[test]
+fn unofficial_and_made_with_slint_are_shown() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ui = std::fs::read_to_string(app.join("ui/app.slint")).unwrap();
+    let about = &ui[ui.find(r#"text: "About""#).expect("About on the System page")..];
+    let about = &about[..about.len().min(1500)];
+    assert!(about.contains("unofficial app. It is not made, endorsed or supported by UGREEN"));
+    assert!(about.contains("AboutSlint {"));
+    let setup = std::fs::read_to_string(app.join("src/setup/view.rs")).unwrap();
+    assert!(setup.contains("This is an independent app, not made or supported by UGREEN."));
+}

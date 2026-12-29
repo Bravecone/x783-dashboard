@@ -1,12 +1,12 @@
 # Hardware status
 
-Version `2.0.0-r5.6.12`. X783 Dashboard is developed and tested with a physical UGREEN Nexode Pro 300W X783 (MCU firmware 58) and is used with it every day.
+Version `2.0.0-r5.6.13`. X783 Dashboard is developed and tested with a physical UGREEN Nexode Pro 300W X783 (MCU firmware 58) and is used with it every day.
 A planned series of tests on this charger was completed on 29 December 2026.
 Compatibility with other firmware versions has not been established; other UGREEN chargers are not supported.
 
 ## Tested on the charger
 
-Most of these tests ran with `2.0.0-r5.6.10` to `r5.6.12`; some earlier ones were not repeated, because nothing they cover has changed.
+Most of these tests ran with `2.0.0-r5.6.10` to `r5.6.12`; some earlier ones were not repeated, because nothing they cover has changed. `r5.6.13` changes nothing about the charger or its connections.
 
 | Function | How it was tested |
 |---|---|

@@ -1,11 +1,11 @@
 # Third-party notices
 
 This repository contains no source code of others. Cargo downloads the components below in the versions of `rust/Cargo.lock`. Each has its own licence; the full texts are in the packages.
-**A program that is distributed has to bring these licence texts with it.** That is not prepared yet, because there is no release.
+**A program that is distributed has to bring these licence texts with it.** `rust/tools/Build-Package.ps1` collects them into `LICENSES.txt` and puts that file beside the program. There is no release yet.
 
 ## Slint
 The interface uses [Slint](https://slint.dev), Copyright © SixtyFPS GmbH. It is offered under GPL-3.0-only, the *Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0* or a commercial licence.
-Which of them applies depends on the licence of this project, which has not been chosen yet. The royalty-free licence requires a visible attribution to Slint in the program or on its web page.
+Which of them applies depends on the licence of this project, which has not been chosen yet. The royalty-free licence requires a visible attribution to Slint in the program or on its web page; the app shows it on the *System* page.
 
 ## ugreen_connect
 The shape of the requests to the UGREEN Cloud follows [ugreen_connect](https://github.com/s1mptom/ugreen_connect) 0.25.5, a Home Assistant integration, checked against own observations. No file was copied. Its notice, in case a part counts as derived from it:
@@ -433,7 +433,7 @@ Can be part of the program, for `x86_64-pc-windows-msvc`.
 | [zune-core](https://github.com/etemesi254/zune-image) | 0.5.5 | MIT OR Apache-2.0 OR Zlib |
 | [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.17 | MIT OR Apache-2.0 OR Zlib |
 
-## Only for building and testing (26)
+## Only for building and testing (27)
 
 | Component | Version | Licence |
 |---|---|---|
@@ -462,4 +462,5 @@ Can be part of the program, for `x86_64-pc-windows-msvc`.
 | [toml](https://github.com/toml-rs/toml) | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | [vcpkg](https://github.com/mcgoo/vcpkg-rs) | 0.2.15 | MIT OR Apache-2.0 |
 | [version_check](https://github.com/SergioBenitez/version_check) | 0.9.5 | MIT OR Apache-2.0 |
+| [winresource](https://github.com/BenjaminRi/winresource) | 0.1.34 | MIT |
 | [xml-rs](https://github.com/kornelski/xml-rs) | 0.8.29 | MIT |

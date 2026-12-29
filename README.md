@@ -9,7 +9,7 @@ It connects over Bluetooth or through the UGREEN Cloud. Written in Rust with [Sl
 
 ## Status
 
-The application is in active development (`2.0.0-r5.6.12`) and is developed and tested with a physical X783. It is in everyday use there, and a planned series of tests on the real device was completed in December 2026:
+The application is in active development (`2.0.0-r5.6.13`) and is developed and tested with a physical X783. It is in everyday use there, and a planned series of tests on the real device was completed in December 2026:
 
 * **Monitoring** over the Cloud and over Bluetooth, up to 25 hours without a pause
 * **Losing the internet** 21 times, for 1 to 60 minutes: the app came back by itself every time
