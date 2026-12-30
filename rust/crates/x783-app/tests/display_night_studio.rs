@@ -589,7 +589,7 @@ fn wallpapers_have_names_states_and_pictures_only_while_they_are_shown() {
     assert_eq!(tiles.iter().filter(|w| w.state == 1).count(), 1);
     assert!(tiles.iter().all(|w| w.has_picture && w.picture.size().width > 0));
     assert_eq!(b.page().get_built_in_count().as_str(), "4 on charger");
-    assert_eq!((b.page().get_slot_text().as_str(), b.page().get_custom().row_count()), ("The slot is free", 0));
+    assert_eq!((b.page().get_slot_text().as_str(), b.page().get_custom().row_count()), ("None on the charger", 0));
 
     // Asked for is not active: that takes the charger's own word
     b.ctrl.borrow_mut().select_wallpaper("C41073");
@@ -623,6 +623,45 @@ fn wallpapers_have_names_states_and_pictures_only_while_they_are_shown() {
     b.win.set_active_tab(0);
     b.settle();
     assert_eq!(b.page().get_built_in().row_count(), 0, "released with the page");
+}
+
+/// The charger lists two pictures that look the same as *Depths* and *Vastness* under ids of their own.
+#[test]
+fn a_copy_of_a_built_in_wallpaper_is_shown_as_that_wallpaper() {
+    let mut b = Bench::new(Scenario::MultiPort);
+    b.open(WALLPAPERS);
+    // Chosen before, by another app for instance. The charger reports it under its own id, and nothing rewrites that
+    b.ctrl.borrow_mut().select_wallpaper("B16A55");
+    b.wait(5.0);
+    b.ctrl.borrow_mut().stored_wallpapers.extend(["D3M002", "B16A55", "49B661"].map(String::from));
+    b.settle();
+    let p = b.page();
+    let built_in: Vec<_> = p.get_built_in().iter().map(|w| (w.name.to_string(), w.state)).collect();
+    assert_eq!(built_in, [("Depths".into(), 1), ("Vastness".into(), 0), ("Serenity".into(), 0), ("Rhythm".into(), 0)]);
+    let custom: Vec<_> = p.get_custom().iter().map(|w| w.name.to_string()).collect();
+    assert_eq!((custom, p.get_slot_text().as_str()), (vec!["Custom wallpaper".into()], "1 on charger"));
+    assert_eq!(p.get_upload_note().as_str(), "Uploading a new image replaces Custom wallpaper on the charger.");
+    let active = p.get_active();
+    assert_eq!((active.id.as_str(), active.name.as_str()), ("B16A55", "Depths"));
+    assert!(active.has_picture && active.illustration && active.state == 1);
+    assert_eq!(active.picture.to_rgba8().unwrap().as_bytes(), picture_of(&mut b, "FCA4BD"));
+
+    // Another setting is sent with the id that the charger reported
+    b.ctrl.borrow_mut().set_clock_format(false);
+    b.wait(5.0);
+    assert_eq!(b.ctrl.borrow().active_wallpaper_id, "B16A55");
+    assert!(b.page().get_active_origin().starts_with("Built-in, reported"), "{}", b.page().get_active_origin());
+}
+
+/// The preview of the active wallpaper while `id` is in use.
+fn picture_of(b: &mut Bench, id: &str) -> Vec<u8> {
+    let before = b.ctrl.borrow().active_wallpaper_id.clone();
+    b.ctrl.borrow_mut().select_wallpaper(id);
+    b.wait(5.0);
+    let bytes = b.page().get_active().picture.to_rgba8().unwrap().as_bytes().to_vec();
+    b.ctrl.borrow_mut().select_wallpaper(&before);
+    b.wait(5.0);
+    bytes
 }
 
 #[test]

@@ -133,15 +133,13 @@ impl AppController {
     }
 
     pub(super) fn wallpaper_name(&self, id: &str) -> String {
-        if let Some(name) = builtin_name(id) {
+        if let Some(name) = builtin_name(copy_of(id).unwrap_or(id)) {
             return name.into();
         }
         let own = &self.settings.active_data.wallpaper_labels;
         match own.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)) {
             Some((_, name)) => name.clone(),
             None if id.is_empty() => "Default".into(),
-            None if id.eq_ignore_ascii_case(KEPT_IDS[0]) => "Depths, second version".into(),
-            None if id.eq_ignore_ascii_case(KEPT_IDS[1]) => "Vastness, second version".into(),
             None => "Custom wallpaper".into(),
         }
     }
@@ -919,7 +917,7 @@ impl AppController {
 
     /// The name of a custom wallpaper on this PC. The charger knows only its id.
     pub fn rename_wallpaper(&mut self, id: &str, name: &str) {
-        if !x783_protocol::valid_wallpaper_id(id) || builtin_name(id).is_some() {
+        if !x783_protocol::valid_wallpaper_id(id) || !is_own_picture(id) {
             return;
         }
         let name: String = name.trim().chars().take(30).collect();
@@ -965,12 +963,14 @@ impl AppController {
             .is_some_and(|s| !s.stored.is_empty());
         let asked = self.active_wallpaper_id.to_ascii_uppercase();
         let stored: Vec<String> = self.stored_wallpapers.iter().map(|w| w.to_ascii_uppercase()).collect();
+        // An extra copy looks the same as its built-in wallpaper, so the two are one choice here
+        let same = |a: &str, id: &str| a == id || copy_of(a) == Some(id);
         let state = |id: &str| {
-            if reported.as_deref() == Some(id) {
+            if reported.as_deref().is_some_and(|r| same(r, id)) {
                 if connected { 1 } else { 2 }
-            } else if asked == id && reported.is_some() {
+            } else if same(&asked, id) && reported.is_some() {
                 3
-            } else if stored.iter().any(|s| s == id) {
+            } else if stored.iter().any(|s| same(s, id)) {
                 0
             } else {
                 4
@@ -994,8 +994,9 @@ impl AppController {
         page.set_illustration_note(if built_in.iter().any(|w| w.illustration) { ILLUSTRATION_NOTE } else { "" }.into());
         update_rows(page.get_built_in(), built_in, |m| page.set_built_in(m));
 
-        let ids: Vec<String> = stored.iter().filter(|id| builtin_name(id).is_none()).cloned().collect();
-        let many = ids.iter().filter(|id| is_own_picture(id)).count() > 1;
+        // Only what an upload replaces
+        let ids: Vec<String> = stored.iter().filter(|id| is_own_picture(id)).cloned().collect();
+        let many = ids.len() > 1;
         let custom: Vec<WallpaperData> = ids
             .iter()
             .enumerate()
@@ -1007,20 +1008,18 @@ impl AppController {
                 tile(self, id, tile_px, name)
             })
             .collect();
-        let own: Vec<&WallpaperData> = custom.iter().filter(|w| is_own_picture(&w.id)).collect();
         page.set_slot_text(
-            match own.len() {
+            match custom.len() {
                 _ if !listed => "Not listed by the charger yet".to_string(),
-                0 => "The slot is free".into(),
-                1 => "1 of 1 slot used".into(),
-                n => format!("{n} listed by the charger"),
+                0 => "None on the charger".into(),
+                n => format!("{n} on charger"),
             }
             .into(),
         );
         let cloud = self.is_cloud_mode();
         page.set_can_choose(cloud && !self.wp_busy);
         page.set_upload_note(
-            match own.as_slice() {
+            match custom.as_slice() {
                 _ if !cloud => "Custom pictures are uploaded over UGREEN Cloud. Bluetooth cannot send them.".to_string(),
                 _ if self.wp_busy => "An upload is running.".into(),
                 _ if !listed => "The charger has not listed its pictures yet. An upload may replace a custom one.".into(),
@@ -1042,7 +1041,7 @@ impl AppController {
             match (&reported, self.telemetry.last_state.as_ref()) {
                 (Some(id), Some(st)) => format!(
                     "{}, {} {}",
-                    if !is_own_picture(id) { "Built-in" } else { "Custom" },
+                    if is_own_picture(id) { "Custom" } else { "Built-in" },
                     if connected { "reported at" } else { "last reported at" },
                     self.seen_at(st.timestamp, now)
                 ),

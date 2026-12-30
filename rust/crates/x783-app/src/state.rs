@@ -19,10 +19,10 @@ use x783_ble::{
 };
 use x783_cloud::{
     AccountChargerEntry, AccountEndedReason, AccountFlowCoordinator, AccountSessionManager,
-    AuthBroker, AuthPurpose, BUILTIN_IDS, KEPT_IDS, CloudEngine, CloudEvent, CloudTiming, GatewayClient,
+    AuthBroker, AuthPurpose, BUILTIN_IDS, CloudEngine, CloudEvent, CloudTiming, GatewayClient,
     GatewayLinkOutcome, ManagedAccountApi, PreparedWallpaper, ReqwestTransport, StoredCloudSession,
     UploadStage, WallpaperAdjust, WallpaperFitMode, listed_chargers,
-    as_screen, builtin_name, is_own_picture, download_and_cache_preview_sync_write, load_source_image,
+    as_screen, builtin_name, copy_of, is_own_picture, download_and_cache_preview_sync_write, load_source_image,
     pan_delta_to_source, prepare_wallpaper_fit, region_label, run_wallpaper_upload,
     upload_preflight,
 };
@@ -4464,6 +4464,7 @@ impl AppController {
 
     /// The one answer to what a wallpaper looks like: the picture on this PC, otherwise the app's own drawing of a
     /// built-in one (`true`), otherwise nothing. A drawing gives way as soon as its picture is there.
+    /// An extra copy of a built-in wallpaper is shown with the picture it looks the same as.
     fn wallpaper_picture(&mut self, wid: &str) -> Option<(image::RgbImage, bool)> {
         let key = wid.trim().to_ascii_uppercase();
         if !x783_protocol::valid_wallpaper_id(&key) {
@@ -4474,8 +4475,11 @@ impl AppController {
             return known.cloned();
         }
         let file = format!("{key}.jpg");
-        let real = [&self.paths.local_dir, &self.paths.shared_lock_dir]
-            .map(|dir| dir.join("wallpapers").join("030002").join(&file));
+        let original = copy_of(&key);
+        let real = std::iter::once(key.as_str()).chain(original).flat_map(|id| {
+            [&self.paths.local_dir, &self.paths.shared_lock_dir]
+                .map(|dir| dir.join("wallpapers").join("030002").join(format!("{id}.jpg")))
+        });
         #[cfg(simulator)]
         let uploaded = self.simulation().and_then(|e| e.pictures.as_ref()).map(|dir| dir.path().join(&file));
         #[cfg(not(simulator))]
@@ -4498,7 +4502,7 @@ impl AppController {
         }
         let picture = match loaded {
             Some(rgb) => (rgb, false),
-            None => (wallpaper_art::illustration(&key)?, true),
+            None => (wallpaper_art::illustration(original.unwrap_or(&key))?, true),
         };
         self.wallpaper_screen_rgb.insert(key, picture.clone());
         Some(picture)

@@ -4,6 +4,10 @@ Development versions. None of them was released.
 
 **In short, since r5.5.0:** a new setup window that has paired a factory-reset charger several times, a new Flyout, honest wording for every state of the connection, a clear result for every change, and a series of tests on the real charger with the corrections it led to.
 
+## 2.0.0-r5.6.15 (30 December 2026)
+Release candidate. Nothing else changed since r5.6.14.
+* *Wallpapers*: each built-in wallpaper is listed once, with its preview, also when the charger reports it under a second id. *Custom wallpaper* shows only the picture that an upload replaces.
+
 ## 2.0.0-r5.6.14 (30 December 2026)
 Release candidate. Nothing else changed since r5.6.13.
 * Adopt the MIT licence for original project source and add attribution to Bravecone. Third-party components retain their respective licences.

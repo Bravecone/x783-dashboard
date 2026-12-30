@@ -667,6 +667,15 @@ fn display_night_matrix(scale: f32, max: (f32, f32)) -> Vec<Shot> {
             let labels = &mut c.settings.active_data.wallpaper_labels;
             labels.insert("D3M002".into(), "Mountains at sunset, second version".into());
         }),
+        dn("wallpapers-copies", "An own picture, and a copy of a built-in one in use").page(3).prepare(|c| {
+            c.select_wallpaper("B16A55");
+            play(c, 5.0);
+            // The simulated charger lists only the built-in ones
+            c.stored_wallpapers.extend(["D3M002", "B16A55", "49B661"].map(String::from));
+        }),
+        dn("wallpapers-copies", "The same, minimum size, light").page(3).size("minimum", MINIMUM).light().prepare(|c| {
+            c.stored_wallpapers.extend(["D3M002", "B16A55", "49B661"].map(String::from));
+        }),
         dn("wallpapers-builtin", "Built-in wallpapers, nothing uploaded").page(3),
         dn("wallpapers-mixed", "One picture on the PC, three illustrations").page(3).prepare(|c| {
             let dir = c.paths.shared_lock_dir.join("wallpapers").join("030002");

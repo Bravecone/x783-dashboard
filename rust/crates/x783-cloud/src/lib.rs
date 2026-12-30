@@ -51,7 +51,7 @@ pub use wallpapers::{
     BUILTIN_IDS, BUILTIN_NAMES, CatalogEntry, DECLARED_LIMIT_BYTES, MAX_IMAGE_BYTES,
     MAX_REDIRECTS, MAX_UPLOAD_BYTES, PreflightResult, PreparedWallpaper, SCREEN_H, SCREEN_W,
     StepOutcome, UploadOutcome, UploadStage, WallpaperAdjust, WallpaperFitMode, as_screen,
-    KEPT_IDS, as_stored, builtin_name, is_own_picture, download_and_cache_preview_sync_write, download_checked_ugreen,
+    as_stored, builtin_name, copy_of, is_own_picture, download_and_cache_preview_sync_write, download_checked_ugreen,
     fetch_builtin_catalog, is_safe_ugreen_url, load_source_image, pan_delta_to_source,
     prepare_wallpaper, prepare_wallpaper_fit, render_screen_image, render_screen_image_fit,
     run_wallpaper_upload, upload_preflight, validate_upload,

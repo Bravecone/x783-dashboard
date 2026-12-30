@@ -50,13 +50,19 @@ pub fn builtin_name(id: &str) -> Option<&'static str> {
         .map(|(_, v)| *v)
 }
 
-/// Two more pictures on every list this charger has reported since the first one (`Depths` and `Vastness` once more).
-/// They are in no catalogue, stayed through every upload and every reset, and do not take the place for an own picture.
-pub const KEPT_IDS: &[&str] = &["B16A55", "49B661"];
+/// Two more pictures on every list this charger has reported, before the first upload too, each with the built-in one
+/// it looks the same as on the screen. They are in no catalogue and stayed through every upload and every reset, so
+/// they are not places for an own picture. Where they come from is not known.
+pub const EXTRA_COPIES: &[(&str, &str)] = &[("B16A55", "FCA4BD"), ("49B661", "31F207")];
+
+/// The built-in wallpaper that an extra copy looks the same as.
+pub fn copy_of(id: &str) -> Option<&'static str> {
+    EXTRA_COPIES.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| *v)
+}
 
 /// An own picture: the one an upload replaces.
 pub fn is_own_picture(id: &str) -> bool {
-    builtin_name(id).is_none() && !KEPT_IDS.iter().any(|k| k.eq_ignore_ascii_case(id))
+    builtin_name(id).is_none() && copy_of(id).is_none()
 }
 
 /// Audit A17 URL policy (`wallpapers.py::_safe_url`):
